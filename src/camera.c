@@ -62,6 +62,16 @@ int _fltused = 0x9875;
 #define S_NA_TELA    0x34
 #define CTRL_BASE    0x380  /* uCameraCtrl -> uCameraBase */
 
+/* sPad do jogo: copia o XInput cru (direita e cima positivos) em cada controle */
+#define VT_SPAD      0x00f5fcd4u
+#define SPAD_UPD     0x0079a9e0u
+#define S_PASSO      0x2c0  /* um bloco por controle (2) */
+#define S_BTN        0x190
+#define S_RX         0x1a8
+#define S_RY         0x1ac
+#define S_LX         0x1b0
+#define S_LY         0x1b4
+
 #define P_IDX   0x010
 #define P_BTN   0x034
 #define P_POWL  0x1d4
@@ -141,7 +151,16 @@ static volatile float ajuste = 1.0f;       /* numpad +/- */
 static volatile float mx_pend = 0.0f;      /* mouse real ainda nao usado pela camera */
 static volatile float erro = 0.0f;         /* camera - corpo */
 static volatile float pow_l = 0.0f;
-static volatile LONG  usa_mouse = 1;
+static volatile LONG  modo_pad = 0;        /* 1 = controle na mao, 0 = teclado e mouse */
+static volatile LONG  pad_i = 0;
+static volatile float px_pend = 0.0f, py_pend = 0.0f;   /* giro pedido no analogico (rad) */
+static volatile float ry_env = 0.0f;       /* analogico vertical que o jogo recebeu */
+static float sinal_v = 1.0f, soma_v = 0.0f;/* -1 = "inverter vertical" ligado no jogo (aprendido) */
+static volatile float sens_pad = 1.0f;     /* sensibilidade no controle */
+static volatile float centro_quer = 0.55f; /* camera do lado esquerdo (Sheva): quanto puxa pro centro */
+static float centro = 0.0f;
+#define PAD_GIRO 2.7f                      /* rad/s com o analogico no fim */
+#define PAD_SOBE 1.7f
 static volatile DWORD t_cam = 0;           /* ultimo quadro da camera do jogador */
 static DWORD t_estado = 0;
 static int   firme = 0;                    /* quadros seguidos alinhado */
@@ -186,7 +205,7 @@ static float fov_mais = 0.0f, s_fov = 0.0f, s_fov_meu = 0.0f;
 
 typedef void (__thiscall *pfnUpd)(void *self, float dt);
 typedef void (__thiscall *pfnPad)(void *self);
-static int g_cam = 0, g_mouse = 0;
+static int g_cam = 0, g_mouse = 0, g_spad = 0;
 static pfnPad pad_tramp = 0;
 
 
@@ -269,12 +288,18 @@ static void inclina(float *v, const float *c, float fx, float fz, float s, float
     v[2] += (n - a) * fz;
 }
 /* sobe/desce: direto do mouse, sem passar pelo jogo */
-static void vertical(float doj, float my, int correndo)
+static void vertical(float doj, float my, float py, int correndo)
 {
     float passo = doj - incl_ant, foi = env_v;
     incl_ant = doj; env_v = 0.0f;
+    /* o jogo sobe ou desce quando o analogico vai pra cima? (opcao de inverter) */
+    if (modo_pad && !correndo && abs_f(ry_env) > 0.4f && abs_f(passo) < 0.2f) {
+        soma_v = prende(soma_v + (ry_env > 0.0f ? passo : -passo), 0.30f);
+        if (soma_v > 0.12f) sinal_v = 1.0f; else if (soma_v < -0.12f) sinal_v = -1.0f;
+    }
     if (estado == MIRA) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
     incl -= my * SENS_V * ajuste * (ganho_v < 0.0f ? -1.0f : 1.0f);
+    incl += py;
     incl = incl > INCL_CIMA ? INCL_CIMA : incl < INCL_BAIXO ? INCL_BAIXO : incl;
     /* aprende o ritmo do jogo com o que EU mando pra ele (serve pra levar a mira) */
     if (correndo) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
@@ -311,7 +336,7 @@ static void camera(BYTE *o)
     float zero[3] = { 0.0f, 0.0f, 0.0f };
     DWORD agora = GetTickCount();
     LONG novo;
-    float mx, my, dist2, ex, el, el_a, dv, meio[3];
+    float mx, my, px, py, dist2, ex, el, el_a, dv, meio[3];
     int correndo;
     int i, mirando, andando;
 
@@ -328,17 +353,19 @@ static void camera(BYTE *o)
     vis   = rumo(v, v + 6);
     vis_a = rumo((float *)(o + C_POSA), (float *)(o + C_ALVA));
 
-    if (!livre || !usa_mouse || agora - t_cam > 1000) estado = FORA;
+    if (!livre || agora - t_cam > 1000) estado = FORA;
     t_cam = agora;
     mx = mx_pend; mx_pend = 0.0f;
     my = my_pend; my_pend = 0.0f;
+    px = px_pend; px_pend = 0.0f;
+    py = py_pend; py_pend = 0.0f;
     el   = elevacao(v, v + 6);
     el_a = elevacao((float *)(o + C_POSA), (float *)(o + C_ALVA));
     if (estado == FORA) {
         /* entra colado na camera do jogo: sem pulo */
-        yaw = vis; corpo_ant = corpo; erro = 0.0f; fov_mais = 0.0f;
+        yaw = vis; corpo_ant = corpo; erro = 0.0f; fov_mais = 0.0f; centro = 0.0f;
         incl = el; incl_ant = el_a; erro_v = 0.0f;
-        if (!livre || !usa_mouse) return;
+        if (!livre) return;
         estado = PARADO; t_estado = agora;
     }
     aprende(corpo);
@@ -350,7 +377,7 @@ static void camera(BYTE *o)
     andando = pow_l > 0.15f || tecla('W') || tecla('A') || tecla('S') || tecla('D');
     novo = mirando ? (estado == MIRA ? MIRA : ALINHA) : andando ? ANDANDO : PARADO;
 
-    if (estado != MIRA) yaw = embrulha(yaw - mx * SENS * ajuste);
+    if (estado != MIRA) yaw = embrulha(yaw - mx * SENS * ajuste - px);
     if (novo != estado) {
         estado = novo; t_estado = agora; firme = 0; sobra = 0.0f;
         virando = novo == ANDANDO || novo == ALINHA;
@@ -360,14 +387,14 @@ static void camera(BYTE *o)
 
     correndo = estado == ANDANDO && (pad_corre || tecla(VK_SHIFT));
     qual_g = (estado == MIRA || estado == ALINHA) ? 1 : correndo ? 2 : 0;
-    vertical(el_a, my, correndo);
+    vertical(el_a, my, py, correndo);
     erro_v = incl - el_a;
 
     erro = embrulha(yaw_corpo - vis_a);
-    firme = abs_f(erro) < 0.04f &&
-            (estado != ALINHA || abs_f(erro_v) < 0.06f || agora - t_estado > 500) ? firme + 1 : 0;
+    firme = abs_f(erro) < (modo_pad ? 0.07f : 0.04f) &&
+            (estado != ALINHA || abs_f(erro_v) < 0.06f || agora - t_estado > (DWORD)(modo_pad ? 1200 : 500)) ? firme + 1 : 0;
     if (estado == ANDANDO && !segue && virando && (firme >= 3 || agora - t_estado > 1500)) virando = 0;
-    if (estado == ALINHA && (firme >= 3 || agora - t_estado > 900)) { estado = MIRA; t_estado = agora; resto = erro; resto_v = erro_v; peso = 1.0f; }
+    if (estado == ALINHA && (firme >= 3 || agora - t_estado > (DWORD)(modo_pad ? 1600 : 900))) { estado = MIRA; t_estado = agora; resto = erro; resto_v = erro_v; peso = 1.0f; }
 
     d = embrulha(yaw - vis);
     dv = incl - el;
@@ -390,7 +417,9 @@ static void camera(BYTE *o)
     /* campo de visao: abre fora da mira, some mirando (zoom e laser iguais aos do jogo) */
     fov_mais += ((estado == MIRA || estado == ALINHA ? 0.0f : fov_quer) - fov_mais) * 0.12f;
     if (abs_f(fov_mais) < 0.01f) fov_mais = 0.0f;
-    if (d == 0.0f && dv == 0.0f && abs_f(extra) < 0.05f && fov_mais == 0.0f) return;
+    centro += ((estado == MIRA || estado == ALINHA ? 0.0f : centro_quer) - centro) * 0.12f;
+    if (abs_f(centro) < 0.002f) centro = 0.0f;
+    if (d == 0.0f && dv == 0.0f && abs_f(extra) < 0.05f && fov_mais == 0.0f && centro == 0.0f) return;
     s_fov = s_fov_meu = *(float *)(o + C_FOV);
     if (sadio(s_fov, 120.0f) && s_fov > 5.0f) { s_fov_meu = s_fov + fov_mais; *(float *)(o + C_FOV) = s_fov_meu; }
     for (i = 0; i < 9; i++) s_jogo[i] = v[i];
@@ -409,6 +438,17 @@ static void camera(BYTE *o)
         inclina(v, meio, fx, fz, s, k); inclina(v + 6, meio, fx, fz, s, k); inclina(v + 3, zero, fx, fz, s, k); }
     {   float x = v[6] - v[0], y = v[7] - v[1], z = v[8] - v[2], n = raiz(x * x + y * y + z * z);
         if (n > 1.0f) { n = extra / n; v[0] -= x * n; v[1] -= y * n; v[2] -= z * n; } }
+    {   /* camera do lado ESQUERDO (a Sheva): ela ficava jogada na direita da tela.
+           anda de lado, olho e alvo juntos: nao muda o angulo do olhar */
+        float fx = v[6] - v[0], fz = v[8] - v[2], n = raiz(fx * fx + fz * fz), lado;
+        if (n > 1.0f && centro > 0.0f) {
+            fx /= n; fz /= n;
+            lado = (v[2] - pe[2]) * fx - (v[0] - pe[0]) * fz;    /* + = direita */
+            if (lado < 0.0f) {
+                n = prende(-lado * centro, 45.0f);
+                v[0] -= fz * n; v[6] -= fz * n; v[2] += fx * n; v[8] += fx * n;
+            }
+        } }
     if (v[1] < pe[1] + 35.0f && v[7] > v[1] + 1.0f) {    /* chao: chega perto na linha do olhar, sem mudar o angulo */
         float n = (pe[1] + 35.0f - v[1]) / (v[7] - v[1]);
         if (n > 0.7f) n = 0.7f;
@@ -440,7 +480,7 @@ static void __thiscall mouse_hook(void *self)
     botoes = *(LONG *)(m + M_BOTOES);
     cursor = m[M_CURSOR];
     env = (float)cru;
-    if (cru) usa_mouse = 1;
+    if (cru > 3 || cru < -3 || botoes) modo_pad = 0;
     if (!pedido_parar && livre && estado != FORA && GetTickCount() - t_cam < 200 && cru < 4000 && cru > -4000) {
         mx_pend += (float)cru;
         cy = *(int *)(m + M_DY);
@@ -450,13 +490,14 @@ static void __thiscall mouse_hook(void *self)
         if (estado != MIRA) {
             float q = estado == ALINHA ? erro_v : incl - erro_v, e = 0.0f;   /* incl - erro_v = o olhar do jogo */
             if (estado != ALINHA) q = abs_f(q) > 0.07f ? -q : 0.0f;
+            if (modo_pad) q = 0.0f;              /* quem guia o jogo e' o analogico virtual */
             if (q != 0.0f) e = prende(-q * 0.25f / ganho_v, estado == ALINHA ? 90.0f : 25.0f) + sobra_v;
             *(int *)(m + M_DY) = (int)e; sobra_v = e - (float)(int)e;
             env_v += (float)(int)e;
         }
         if (estado != MIRA) {
             env = 0.0f;
-            if (virando) {
+            if (virando && !modo_pad) {
                 float k = ganho[qual_g];
                 env = prende(-erro * (estado == ALINHA ? 0.25f : 0.16f) / k, 0.30f / k) + sobra;
                 cru = (int)env; sobra = env - (float)cru; env = (float)cru;
@@ -475,16 +516,70 @@ static void __thiscall mouse_hook(void *self)
     }
     __atomic_add_fetch(&dentro_mouse, -1, __ATOMIC_SEQ_CST);
 }
-/* o pad agora eu so' LEIO: controle na mao = camera original do jogo */
+/* ------------------------------ o controle ------------------------------ */
+static float tempo(void)      /* segundos desde a ultima chamada */
+{
+#ifdef TESTE
+    static DWORD ant = 0; DWORD n = GetTickCount(); float r = (float)(int)(n - ant) * 0.001f; ant = n;
+#else
+    static LARGE_INTEGER ant; static float freq = 0.0f; LARGE_INTEGER n; float r;
+    if (freq == 0.0f) { QueryPerformanceFrequency(&n); freq = (float)(int)n.u.LowPart; }
+    QueryPerformanceCounter(&n);
+    r = (float)(int)(n.u.LowPart - ant.u.LowPart) / freq; ant = n;
+#endif
+    return r > 0.0f && r < 0.1f ? r : 0.0f;
+}
+/* analogico virtual: o jogo ignora abaixo de 0.3, entao ou e' zero ou passa disso */
+static int empurra(float v, float morto)
+{
+    if (abs_f(v) < morto) return 0;
+    v = prende(v, 1.0f);
+    if (abs_f(v) < 0.42f) v = v < 0.0f ? -0.42f : 0.42f;
+    return (int)(v * 32767.0f);
+}
+static void __thiscall spad_hook(void *self)
+{
+    BYTE *d; int i; float dt, x, y, n, f;
+    __atomic_add_fetch(&dentro_mouse, 1, __ATOMIC_SEQ_CST);
+    ((pfnPad)(DWORD_PTR)SPAD_UPD)(self);
+    dt = tempo();
+    for (i = 0; i < 2; i++) {
+        d = (BYTE *)self + i * S_PASSO;
+        if (*(int *)(d + S_RX) > 9000 || *(int *)(d + S_RX) < -9000 || *(int *)(d + S_RY) > 9000 || *(int *)(d + S_RY) < -9000 ||
+            *(int *)(d + S_LX) > 9000 || *(int *)(d + S_LX) < -9000 || *(int *)(d + S_LY) > 9000 || *(int *)(d + S_LY) < -9000 ||
+            (*(DWORD *)(d + S_BTN) & 0xffff)) { modo_pad = 1; pad_i = i; break; }
+    }
+    d = (BYTE *)self + pad_i * S_PASSO;
+    if (modo_pad && !pedido_parar && livre && estado != FORA && GetTickCount() - t_cam < 200) {
+        x = prende((float)*(int *)(d + S_RX) / 32767.0f, 1.0f);
+        y = prende((float)*(int *)(d + S_RY) / 32767.0f, 1.0f);
+        if (estado != MIRA) {
+            n = raiz(x * x + y * y);
+            if (n > 0.18f) {        /* zona morta redonda; perto do centro e' mais fino */
+                f = (n - 0.18f) / 0.77f; if (f > 1.0f) f = 1.0f;
+                f = f * (0.35f + 0.65f * f) / n * sens_pad * dt;
+                px_pend += x * f * PAD_GIRO;
+                py_pend += y * f * PAD_SOBE * sinal_v;
+            }
+            *(int *)(d + S_RX) = virando ? empurra(-erro * (estado == ALINHA ? 4.0f : 2.5f), 0.10f) : 0;
+            f = estado == ALINHA ? erro_v : erro_v - incl;      /* ate' a altura do olhar / ate' o horizonte */
+            i = empurra(f * 4.0f * sinal_v, estado == ALINHA ? 0.16f : 0.50f);
+            *(int *)(d + S_RY) = i;
+            y = (float)i / 32767.0f;
+        }
+        ry_env = y;
+    } else ry_env = 0.0f;
+    __atomic_add_fetch(&dentro_mouse, -1, __ATOMIC_SEQ_CST);
+}
+/* cPad: so' leio (andar e correr) */
 static void __thiscall pad_hook(void *self)
 {
     __atomic_add_fetch(&dentro_pad, 1, __ATOMIC_SEQ_CST);
     if (pad_tramp) pad_tramp(self);
     if (!pedido_parar && self && *(DWORD *)((BYTE *)self + P_IDX) == 0) {
-        float l = *(float *)((BYTE *)self + P_POWL), r = *(float *)((BYTE *)self + P_POWR);
+        float l = *(float *)((BYTE *)self + P_POWL);
         pow_l = sadio(l, 10.0f) ? l : 0.0f;
         pad_corre = (*(DWORD *)((BYTE *)self + P_BTN) & 0x4000) != 0;   /* so' ao correr */
-        if (sadio(r, 10.0f) && r > 0.35f) usa_mouse = 0;
     }
     __atomic_add_fetch(&dentro_pad, -1, __ATOMIC_SEQ_CST);
 }
@@ -505,9 +600,11 @@ static int troca_slot(DWORD onde, DWORD de, DWORD para)
 }
 #define ONDE_CAM   (VT_CAM + 0x40)
 #define ONDE_MOUSE (VT_MOUSE + 0x18)
+#define ONDE_SPAD  (VT_SPAD + 0x18)
 static void instala_hook(void)
 {
     if (!g_cam)   g_cam   = troca_slot(ONDE_CAM,   UPD_ESPERADO, (DWORD)(DWORD_PTR)&upd_hook);
+    if (!g_spad)  g_spad  = troca_slot(ONDE_SPAD,  SPAD_UPD,     (DWORD)(DWORD_PTR)&spad_hook);
     if (!g_mouse) g_mouse = troca_slot(ONDE_MOUSE, MOUSE_UPD,    (DWORD)(DWORD_PTR)&mouse_hook);
 }
 static void tira_hook(void)
@@ -515,7 +612,8 @@ static void tira_hook(void)
     int i;
     if (g_cam)   troca_slot(ONDE_CAM,   (DWORD)(DWORD_PTR)&upd_hook,   UPD_ESPERADO);
     if (g_mouse) troca_slot(ONDE_MOUSE, (DWORD)(DWORD_PTR)&mouse_hook, MOUSE_UPD);
-    g_cam = g_mouse = 0;
+    if (g_spad)  troca_slot(ONDE_SPAD,  (DWORD)(DWORD_PTR)&spad_hook,  SPAD_UPD);
+    g_cam = g_mouse = g_spad = 0;
     for (i = 0; i < 200 && (dentro || dentro_mouse); i++) Sleep(10);
     Sleep(ESPERA);
 }
@@ -594,12 +692,16 @@ static void ajustes(int gravar)
         ajuste     = (float)pega_ini("sensibilidade", 100, 25, 400) / 100.0f;
         mira_vel   = (float)pega_ini("sensibilidade_mira", 80, 20, 200) / 100.0f;
         fov_quer   = (float)pega_ini("campo_de_visao_extra", 5, 0, 30);
+        sens_pad   = (float)pega_ini("sensibilidade_controle", 100, 20, 400) / 100.0f;
+        centro_quer = (float)pega_ini("centralizar_sheva", 55, 0, 100) / 100.0f;
         segue      = pega_ini("modo_re4", 1, 0, 1);
     }
     poe_ini("distancia_cm", arred(extra_quer));
     poe_ini("sensibilidade", arred(ajuste * 100.0f));
     poe_ini("sensibilidade_mira", arred(mira_vel * 100.0f));
     poe_ini("campo_de_visao_extra", arred(fov_quer));
+    poe_ini("sensibilidade_controle", arred(sens_pad * 100.0f));
+    poe_ini("centralizar_sheva", arred(centro_quer * 100.0f));
     poe_ini("modo_re4", segue ? 1 : 0);
 }
 #endif

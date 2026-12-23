@@ -31,3 +31,5 @@ EXPORTS
   WritePrivateProfileStringA@16
   GetSystemDirectoryA@8
   GetCurrentProcessId@0
+  QueryPerformanceCounter@4
+  QueryPerformanceFrequency@4
