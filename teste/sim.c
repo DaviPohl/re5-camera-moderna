@@ -11,7 +11,7 @@ static void mcp(void*d,const void*s,int n){BYTE*a=d;const BYTE*b=s;while(n--)*a+
 #define CLK (*(volatile DWORD*)0x01360200)
 static void zt(void){int i;for(i=0;i<256;i++)TK[i]=0;}
 static BYTE cam[0x2200],par[0x2200],menu[0x2200],pad[0x400];
-static BYTE spad[0x700]; static float RSX,RSY,LSX,LSY; static int pmira,sheva,pinv=1; static BYTE scam[0x100]; static int coop;
+static BYTE spad[0x700]; static float RSX,RSY,LSX,LSY; static int pmira,luneta,sheva,pinv=1; static BYTE scam[0x100]; static int coop;
 static double byaw,px=10500,pz=7866; static float mreal; static double kw,ka; static int travado,mirafov;
 #define SH 0.0008
 #define SV 0.0007
@@ -29,7 +29,7 @@ static void rig(BYTE*o,double y,double x,double z,int mira){
   F(o,0x220)=(float)s;F(o,0x224)=0;F(o,0x228)=(float)c;F(o,0x230)=(float)x;F(o,0x234)=0;F(o,0x238)=(float)z;
   {double cp=cos(pit),sp=sin(pit); for(k=0;k<2;k++){double y=L[k][1]-150,a=L[k][2]; L[k][2]=a*cp-y*sp; L[k][1]=150+a*sp+y*cp;}}
   for(k=0;k<2;k++){int b=k?0x190:0x170; F(o,b)=(float)(x-c*L[k][0]+s*L[k][2]);F(o,b+4)=(float)L[k][1];F(o,b+8)=(float)(z+s*L[k][0]+c*L[k][2]);}
-  F(o,0x180)=0;F(o,0x184)=1;F(o,0x188)=0; F(o,0x1a0)=mira?33.f:45.4f; }
+  F(o,0x180)=0;F(o,0x184)=1;F(o,0x188)=0; F(o,0x1a0)=mira?(luneta?15.f:33.f):45.4f; }
 static void __cdecl simupd(BYTE*o,float dt){int i,b[3]={0x30,0x40,0x50},d[3]={0x170,0x180,0x190},j,mexe=0; for(j=0;j<3;j++)for(i=0;i<3;i++){float q=F(o,d[j]+i*4)-F(o,b[j]+i*4); if(q>0.05f||q<-0.05f)mexe=1; F(o,b[j]+i*4)+=q*0.35f;} F(o,0x24)+=(F(o,0x1a0)-F(o,0x24))*0.35f; o[0x1bc]=(BYTE)mexe;}
 static void upd(BYTE*o){ typedef void(__thiscall*U)(void*,float); ((U)(*(DWORD**)o)[0x10])(o,1.f);}
 static double dtms=16.667,acc;
@@ -132,7 +132,8 @@ void entra(void){ int r=0; char*v[2]={0,"camera_teste.dll"}; HMODULE h; int i,fi
     { double c0,l; sheva=1; roda(n*2); c0=vis();
       #define LADO(b) ((F(cam,b+8)-F(cam,0x238))*sin(vis())-(F(cam,b)-F(cam,0x230))*cos(vis()))
       l=LADO(0x30); ok(l<-1&&l>-8,"SHEVA fora do lugar (cm)",l); ok(fabs(wr(vis()-c0))<0.01,"SHEVA mudou o angulo",vis()-c0);
-      TK[VK_RBUTTON]=1;roda(n*2);l=LADO(0x30);ok(l<-28,"SHEVA mexeu na mira",l);TK[VK_RBUTTON]=0;sheva=0;roda(n*2); l=LADO(0x30); ok(l>40,"CHRIS saiu do lugar",l); }
+      TK[VK_RBUTTON]=1;roda(n*2);l=LADO(0x30);ok(l<-10&&l>-16,"SHEVA na mira fora do lugar (cm)",l); ok(fabs(wr(vis()-jvis()))<0.005&&fabs(el()-jel())<0.005,"SHEVA: mira mudou de direcao",wr(vis()-jvis()));
+      luneta=1;roda(n*2);l=LADO(0x30);ok(l<-28,"SHEVA: mexeu na luneta",l);luneta=0;roda(n);TK[VK_RBUTTON]=0;sheva=0;roda(n*2); l=LADO(0x30); ok(l>40,"CHRIS saiu do lugar",l); }
     /* CONTROLE XBOX */
     { double c0,b0,e0,m,q,p0; int z,t0=0; TK[VK_F9]=1;Sleep(60);TK[VK_F9]=0;Sleep(40); /* modo RE4 */
       for(z=0;z<n*4;z++){myreal=(float)(el()>0?12:-12);if(fabs(el()-0.05)<0.03)myreal=0;quadro();} myreal=0;roda(n);

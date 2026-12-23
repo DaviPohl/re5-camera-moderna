@@ -43,6 +43,7 @@ Os ajustes ficam salvos no `camera-moderna.ini`, criado na pasta do jogo. Dá pa
 | `campo_de_visao_extra` | 5 | graus a mais (some ao mirar) |
 | `sensibilidade_controle` | 100 | velocidade da câmera no analógico, em % |
 | `centralizar_sheva` | 90 | quanto puxa a Sheva para o centro da tela, em % (0 = original) |
+| `centralizar_sheva_mira` | 60 | o mesmo, mirando |
 | `modo_re4` | 1 | 1 = corpo acompanha a câmera, 0 = câmera livre |
 
 ## Opcional: tirar a janela preta

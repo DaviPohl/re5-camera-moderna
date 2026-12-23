@@ -158,6 +158,7 @@ static volatile float ry_env = 0.0f;       /* analogico vertical que o jogo rece
 static float sinal_v = 1.0f, soma_v = 0.0f;/* -1 = "inverter vertical" ligado no jogo (aprendido) */
 static volatile float sens_pad = 1.0f;     /* sensibilidade no controle */
 static volatile float centro_quer = 0.90f; /* camera do lado esquerdo (Sheva): quanto puxa pro centro */
+static volatile float centro_mira = 0.60f; /* o mesmo, mirando: menos, pra cabeca dela nao tapar o alvo */
 static float centro = 0.0f;
 #define PAD_GIRO 2.7f                      /* rad/s com o analogico no fim */
 #define PAD_SOBE 1.7f
@@ -417,7 +418,10 @@ static void camera(BYTE *o)
     /* campo de visao: abre fora da mira, some mirando (zoom e laser iguais aos do jogo) */
     fov_mais += ((estado == MIRA || estado == ALINHA ? 0.0f : fov_quer) - fov_mais) * 0.12f;
     if (abs_f(fov_mais) < 0.01f) fov_mais = 0.0f;
-    centro += ((estado == MIRA || estado == ALINHA ? 0.0f : centro_quer) - centro) * 0.12f;
+    {   float q = centro_quer;
+        if (estado == MIRA || estado == ALINHA)     /* luneta (camera colada no olho ou zoom forte): nao mexe */
+            q = dist2 > 60.0f * 60.0f && fov > 25.0f ? centro_mira : 0.0f;
+        centro += (q - centro) * 0.12f; }
     if (abs_f(centro) < 0.002f) centro = 0.0f;
     if (d == 0.0f && dv == 0.0f && abs_f(extra) < 0.05f && fov_mais == 0.0f && centro == 0.0f) return;
     s_fov = s_fov_meu = *(float *)(o + C_FOV);
@@ -694,6 +698,7 @@ static void ajustes(int gravar)
         fov_quer   = (float)pega_ini("campo_de_visao_extra", 5, 0, 30);
         sens_pad   = (float)pega_ini("sensibilidade_controle", 100, 20, 400) / 100.0f;
         centro_quer = (float)pega_ini("centralizar_sheva", 90, 0, 100) / 100.0f;
+        centro_mira = (float)pega_ini("centralizar_sheva_mira", 60, 0, 100) / 100.0f;
         segue      = pega_ini("modo_re4", 1, 0, 1);
     }
     poe_ini("distancia_cm", arred(extra_quer));
@@ -702,6 +707,7 @@ static void ajustes(int gravar)
     poe_ini("campo_de_visao_extra", arred(fov_quer));
     poe_ini("sensibilidade_controle", arred(sens_pad * 100.0f));
     poe_ini("centralizar_sheva", arred(centro_quer * 100.0f));
+    poe_ini("centralizar_sheva_mira", arred(centro_mira * 100.0f));
     poe_ini("modo_re4", segue ? 1 : 0);
 }
 #endif
