@@ -55,6 +55,13 @@ int _fltused = 0x9875;
 #define C_FRENTE  0x220
 #define C_CORPO   0x230
 
+/* sCamera do jogo (sBioCamera): o Viewport 0 aponta pra camera que esta' NA TELA.
+   em coop a camera do outro jogador tambem vem com C_JOGADOR = 1 */
+#define G_SCAMERA    0x0123457cu
+#define VT_SCAMERA   0x00f59438u
+#define S_NA_TELA    0x34
+#define CTRL_BASE    0x380  /* uCameraCtrl -> uCameraBase */
+
 #define P_IDX   0x010
 #define P_BTN   0x034
 #define P_POWL  0x1d4
@@ -283,6 +290,20 @@ static void vertical(float doj, float my, int correndo)
     jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f;
 }
 
+static int na_tela(BYTE *o, DWORD agora)
+{
+    static BYTE *presa = 0;
+    BYTE *s = *(BYTE **)G_SCAMERA;
+    if (s && *(DWORD *)s == VT_SCAMERA) {
+        BYTE *c = *(BYTE **)(s + S_NA_TELA);
+        return c && c + CTRL_BASE == o;
+    }
+    /* sem o gerente: pelo menos nunca alterna entre duas */
+    if (presa && presa != o && agora - t_cam < 1000) return 0;
+    presa = o;
+    return 1;
+}
+
 static void camera(BYTE *o)
 {
     float v[9], pe[3], corpo, vis, vis_a, d, s, k, fov;
@@ -294,7 +315,7 @@ static void camera(BYTE *o)
     int correndo;
     int i, mirando, andando;
 
-    if (!o[C_JOGADOR]) return;
+    if (!o[C_JOGADOR] || !na_tela(o, agora)) return;
     pega(o, v);
     for (i = 0; i < 3; i++) pe[i] = *(float *)(o + C_CORPO + i * 4);
     fov = *(float *)(o + C_FOVA);

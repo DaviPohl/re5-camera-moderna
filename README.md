@@ -44,6 +44,7 @@ Apague `dinput8.dll` e `camera-moderna.ini` da pasta do jogo.
 
 ## Bom saber
 
+- Funciona sozinho ou no coop online: o mod mexe só na câmera que está na sua tela. Cada jogador instala no próprio PC; não precisa os dois terem.
 - Feito para a versão atual da Steam. Em outra versão do jogo, o mod não acha o que procura e não faz nada.
 - **Testado só no Linux, com Proton.** No Windows ainda não foi testado.
 - Feito para teclado e mouse, com andar no WASD e correr no Shift. Mexeu no analógico direito do controle, volta a câmera original.

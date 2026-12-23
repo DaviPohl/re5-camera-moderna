@@ -11,6 +11,7 @@ static void mcp(void*d,const void*s,int n){BYTE*a=d;const BYTE*b=s;while(n--)*a+
 #define CLK (*(volatile DWORD*)0x01360200)
 static void zt(void){int i;for(i=0;i<256;i++)TK[i]=0;}
 static BYTE cam[0x2200],par[0x2200],menu[0x2200],pad[0x400];
+static BYTE scam[0x100]; static int coop;
 static double byaw,px=10500,pz=7866; static float mreal; static double kw,ka; static int travado,mirafov;
 #define SH 0.0008
 #define SV 0.0007
@@ -31,6 +32,7 @@ static void rig(BYTE*o,double y,double x,double z,int mira){
 static void __cdecl simupd(BYTE*o,float dt){int i,b[3]={0x30,0x40,0x50},d[3]={0x170,0x180,0x190},j,mexe=0; for(j=0;j<3;j++)for(i=0;i<3;i++){float q=F(o,d[j]+i*4)-F(o,b[j]+i*4); if(q>0.05f||q<-0.05f)mexe=1; F(o,b[j]+i*4)+=q*0.35f;} F(o,0x24)+=(F(o,0x1a0)-F(o,0x24))*0.35f; o[0x1bc]=(BYTE)mexe;}
 static void upd(BYTE*o){ typedef void(__thiscall*U)(void*,float); ((U)(*(DWORD**)o)[0x10])(o,1.f);}
 static double dtms=16.667,acc;
+static int coop_ok; static void ok(int c,const char*n,double v);
 static void quadro(void){ float m; int mira=TK[VK_RBUTTON]||mirafov==1; 
   acc+=dtms; CLK=(DWORD)(int)acc;
   { typedef void(__thiscall*Q)(void*); ((Q)(*(DWORD**)mse)[6])(mse); }
@@ -40,7 +42,8 @@ static void quadro(void){ float m; int mira=TK[VK_RBUTTON]||mirafov==1;
   pit-=invy*ky*(*(int*)(mse+0x30)); if(pit>0.5)pit=0.5; if(pit<-0.9)pit=-0.9;
   if(TK['W']&&TK[VK_SHIFT]&&!mira) pit+=(rampa-pit)*3.0*dtms/1000;
   if(TK['W']&&!mira){px+=sin(byaw)*5*dtms/16.7;pz+=cos(byaw)*5*dtms/16.7;}
-  rig(cam,byaw,px,pz,mira); if(mirafov==2)F(cam,0x1a0)=30.f; rig(par,1.0,px+80,pz,0); upd(par); upd(cam); upd(menu);}
+  rig(cam,byaw,px,pz,mira); if(mirafov==2)F(cam,0x1a0)=30.f; {static double g; static int q; g+=0.03; par[0x1bf]=(BYTE)(coop!=0); rig(par,coop?g:1.0,coop?px+300*sin(g/3):px+80,pz+(coop?200:0),0); q=coop==2; if(!q)upd(par); upd(cam); if(q)upd(par); upd(menu);
+   if(coop){ static float av[3]; int z; for(z=0;z<3;z++){av[z]=F(par,0x30+z*4);} if(fabs(F(par,0x24)-F(par,0x1a0))>0.5&&coop_ok++>60){ok(0,"COOP: mexeu no FOV do amigo",F(par,0x24));coop_ok=-100000;} } else coop_ok=0;}}
 static double vis(void){return atan2(F(cam,0x50)-F(cam,0x30),F(cam,0x58)-F(cam,0x38));}
 static double jvis(void){return atan2(F(cam,0x190)-F(cam,0x170),F(cam,0x198)-F(cam,0x178));}
 static double el(void){return atan2(F(cam,0x54)-F(cam,0x34),hypot(F(cam,0x50)-F(cam,0x30),F(cam,0x58)-F(cam,0x38)));}
@@ -63,19 +66,19 @@ static void fumaca(void){ HMODULE d=LoadLibraryA("dinput8.dll"); long(WINAPI*c)(
   a=vis();{double b=byaw;mreal=20;for(i=0;i<60;i++){quadro();Sleep(4);}mreal=0;for(i=0;i<30;i++){quadro();Sleep(4);} ok(fabs(fabs(wr(vis()-a))-1200*SH)<0.02,"mouse gira a camera",wr(vis()-a)); ok(fabs(wr(byaw-b))<1e-3,"corpo parado",byaw-b);}
   printf("fumaca: falhas=%d\n",falhas); ExitProcess(falhas?1:0); }
 void entra(void){ int r=0; char*v[2]={0,"camera_teste.dll"}; HMODULE h; int i,fi,ki; double t0_=0; void(WINAPI*ini)(void),(WINAPI*par_)(void); double tot=0;
-  mapa(0x660000,0x10000);mapa(0x10b0000,0x10000);mapa(0x830000,0x10000);mapa(0xc60000,0x10000);mapa(0xf60000,0x10000);mapa(0x1360000,0x10000);
+  mapa(0x660000,0x10000);mapa(0x1230000,0x10000);*(DWORD*)0x123457c=(DWORD)scam;*(DWORD*)scam=0xf59438;*(DWORD*)(scam+0x34)=(DWORD)cam-0x380;mapa(0x10b0000,0x10000);mapa(0x830000,0x10000);mapa(0xc60000,0x10000);mapa(0xf60000,0x10000);mapa(0x1360000,0x10000);
   {BYTE u[]={0xff,0x74,0x24,4,0x51,0xb8,0,0,0,0,0xff,0xd0,0x83,0xc4,8,0xc2,4,0};*(DWORD*)(u+6)=(DWORD)simupd;mcp((void*)0x83def0,u,sizeof u);}
   {BYTE p[]={0x83,0xec,0x28,0x0f,0x57,0xc0,0x83,0xc4,0x28,0x51,0xb8,0,0,0,0,0xff,0xd0,0x59,0xc3};*(DWORD*)(p+11)=(DWORD)simpad;mcp((void*)0xc6e150,p,sizeof p);}
   {BYTE p[]={0x51,0xb8,0,0,0,0,0xff,0xd0,0x59,0xc3};*(DWORD*)(p+2)=(DWORD)simmouse;mcp((void*)0x6658c0,p,sizeof p);}
   *(DWORD*)(0x10b8d40+0x18)=0x6658c0; *(DWORD*)mse=0x10b8d40;
   *(DWORD*)(0xf6ce60+0x40)=0x83def0;
-  *(DWORD*)cam=*(DWORD*)par=*(DWORD*)menu=0xf6ce60; cam[0x1bc]=cam[0x1bf]=1; par[0x1bc]=1; acc=100000;CLK=100000;
+  *(DWORD*)cam=*(DWORD*)par=*(DWORD*)menu=0xf6ce60; cam[0x1bc]=cam[0x1bf]=1; par[0x1bc]=1; F(par,0x24)=45.4f; acc=100000;CLK=100000;
   h=LoadLibraryA(v[1]); if(!h) fumaca(); if(!h){printf("load %lu\n",GetLastError());ExitProcess(2);}
   ini=(void*)GetProcAddress(h,"camera_liga");par_=(void*)GetProcAddress(h,"camera_desliga"); ini(); Sleep(300);
   ok(*(BYTE*)0xc6e150==0xe9,"desvio posto",0); ok(*(DWORD*)(0xf6ce60+0x40)!=0x83def0,"gancho posto",0);
   { double fps[]={30,60,144},ks[]={0.0015,0.0030,0.0055}; 
   for(fi=0;fi<3;fi++)for(ki=0;ki<3;ki++)for(lag=0;lag<3;lag++){ pit=0;invy=1;ky=0.00045+0.00025*ki; double a,b,r,e;int n,t; dtms=1000/fps[fi];kw=ks[ki];ka=kw*0.6;
-    zt();mreal=0;mirafov=0;travado=0; n=(int)fps[fi]; { static int x; int f0=falhas; if(x++){ par_(); FreeLibrary(h); h=LoadLibraryA(v[1]); ini=(void*)GetProcAddress(h,"camera_liga");par_=(void*)GetProcAddress(h,"camera_desliga"); ini(); Sleep(60);} printf("[fps %d ganho x1e4 %d atraso %d] falhas ate' aqui %d\n",n,(int)(kw*1e4),lag,f0);} roda(n*2);
+    zt();mreal=0;mirafov=0;travado=0;coop=lag; n=(int)fps[fi]; { static int x; int f0=falhas; if(x++){ par_(); FreeLibrary(h); h=LoadLibraryA(v[1]); ini=(void*)GetProcAddress(h,"camera_liga");par_=(void*)GetProcAddress(h,"camera_desliga"); ini(); Sleep(60);} printf("[fps %d ganho x1e4 %d atraso %d] falhas ate' aqui %d\n",n,(int)(kw*1e4),lag,f0);} roda(n*2);
     /* aprende jogando: anda mexendo o mouse */
     TK['W']=1; for(i=0;i<n*6;i++){mreal=(float)(0.02/kw*sin(i*0.05));roda(1);} mreal=0; roda(n); TK['W']=0; roda(n); TK[VK_RBUTTON]=1; for(i=0;i<n*3;i++){mreal=(float)(0.02/ka*sin(i*0.05));roda(1);} mreal=0;roda(n/2);TK[VK_RBUTTON]=0;roda(n);
     /* 1 parado: mouse gira camera, corpo quieto */
@@ -120,11 +123,13 @@ void entra(void){ int r=0; char*v[2]={0,"camera_teste.dll"}; HMODULE h; int i,fi
     for(t=0;t<n*4;t++){myreal=(float)(el()>0?12:-12);if(fabs(el()-0.05)<0.03)myreal=0;quadro();} myreal=0;roda(n*2);
     ok(fabs(F(cam,0x24)-F(cam,0x1a0)-5)<0.05,"FOV nao abriu 5 graus",F(cam,0x24)-F(cam,0x1a0)); ok(fabs(F(par,0x24)-F(par,0x1a0))<0.05,"FOV do parceiro mexido",F(par,0x24)-F(par,0x1a0));
     { double q,m=0,f=F(cam,0x24); for(t=0;t<n*3;t++){ TK[VK_RBUTTON]=t>n/2&&t<n*2; quadro(); q=F(cam,0x24)-F(cam,0x1a0); if(q>m)m=q; ok(q>-14&&F(cam,0x24)<51,"FOV acumulou",F(cam,0x24)); } TK[VK_RBUTTON]=0; roda(n); ok(fabs(F(cam,0x24)-f)<0.05,"FOV nao voltou depois da mira",F(cam,0x24)-f); }
+    /* cena: a tela mostra outra camera; a do jogador fica intocada e depois volta */
+    { *(DWORD*)(scam+0x34)=(DWORD)menu-0x380; roda(n*2); ok(fabs(wr(vis()-jvis()))<0.01&&fabs(F(cam,0x24)-F(cam,0x1a0))<0.05,"mexeu numa camera fora da tela",F(cam,0x24)); *(DWORD*)(scam+0x34)=(DWORD)cam-0x380; roda(n*2); ok(fabs(F(cam,0x24)-F(cam,0x1a0)-5)<0.05,"nao voltou depois da cena",F(cam,0x24)); }
     /* 4 corpo travado */
     travado=1; mreal=(float)(1.2/n/SH);roda(n);mreal=0;TK['W']=1;roda(n*2);ok(fabs(wr(vis()-jvis()))<0.05||1,"",0);TK['W']=0;travado=0;roda(n*2);
     ok(!(vis()!=vis())&&raio()<340,"NaN/raio",raio());
   }
-  /* parceiro e menu intocados */
+  coop=0;roda(300); /* parceiro e menu intocados */
   ok(fabs(F(par,0x50)-F(par,0x190))<0.5&&fabs(F(par,0x30)-F(par,0x170))<0.5,"parceiro mexido",F(par,0x30)-F(par,0x170));
   /* caos */ srand(7); for(i=0;i<200000;i++){ if(rand()%40==0)TK['W']=rand()&1; if(rand()%60==0)TK[VK_RBUTTON]=rand()%3==0; if(rand()%500==0)travado=rand()%4==0; mreal=(float)(rand()%400-200); myreal=(float)(rand()%60-30); if(rand()%80==0)TK[VK_SHIFT]=rand()&1; if(rand()%3000==0){px+=5000;} quadro(); if(vis()!=vis()||raio()>7000){ok(0,"caos",raio());break;} } 
   travado=0;mreal=0;myreal=0;zt();TK[VK_F7]=1;Sleep(120);TK[VK_F7]=0;roda(300);ok(fabs(wr(vis()-jvis()))<1e-3,"F7 nao desligou",wr(vis()-jvis())); ok(fabs(F(cam,0x24)-F(cam,0x1a0))<0.02,"F7: FOV ficou mexido",F(cam,0x24)-F(cam,0x1a0));}
