@@ -1,0 +1,634 @@
+/* CAMERA MODERNA pro Resident Evil 5 (versao Steam atual, re5dx9.exe)
+ *
+ * A camera e' a do jogo (ombro, altura, zoom), girada em volta do personagem:
+ *
+ *     PARADO   o mouse gira so' a camera
+ *     ANDANDO  modo RE4: o corpo vai virando pra onde a camera olha
+ *              modo livre: o corpo alinha uma vez e segue reto
+ *     ALINHA   comecou a mirar: o corpo vira rapido pra direcao da camera
+ *     MIRA     camera do jogo; o mouse vai um pouco mais lento
+ *
+ * COMO FUNCIONA
+ *   - sMouse::update (0x6658c0) le' o DirectInput uma vez por quadro e grava dX
+ *     em +0x2c e dY em +0x30. O mod le' o valor real, usa na camera, e entrega
+ *     ao jogo so' o que o corpo precisa pra se alinhar.
+ *   - uCameraCtrl::update (0x83def0) roda normal; depois dele a posicao, o alvo
+ *     e o campo de visao sao trocados, e devolvidos antes do quadro seguinte.
+ *   - Tudo e' conferido antes de mexer: se o jogo for outra versao, os valores
+ *     nao batem e o mod nao faz nada.
+ *
+ * LIMITE: o jogo testa parede na posicao original da camera, nao na girada;
+ * colado numa parede, girando, da' pra ver atraves dela.
+ */
+#include <windows.h>
+int _fltused = 0x9875;
+#ifdef TESTE
+#define ESPERA 5
+#else
+#define ESPERA 200
+#endif
+#ifdef TESTE
+#define GetTickCount() (*(volatile DWORD *)0x01360200)
+#endif
+
+#define VT_CAM       0x00f6ce60u
+#define UPD_ESPERADO 0x0083def0u
+#define PAD_UPD      0x00c6e150u
+#define PAD_UPD_2    0x00c6e156u
+
+#define VT_MOUSE     0x010b8d40u
+#define MOUSE_UPD    0x006658c0u
+#define M_CURSOR     0x28   /* byte: cursor do Windows visivel */
+#define M_DX         0x2c
+#define M_DY         0x30
+#define M_BOTOES     0x38   /* bit 1 = direito */
+
+#define C_FOV     0x024   /* campo de visao atual (graus); o desejado e' +0x1a0 */
+#define C_POS     0x030
+#define C_UP      0x040
+#define C_ALVO    0x050
+#define C_POSA    0x170
+#define C_ALVA    0x190
+#define C_FOVA    0x1a0
+/* +0x1bc nao e' "em jogo": e' "ainda interpolando", cai pra 0 com a camera parada */
+#define C_JOGADOR 0x1bf   /* byte: 1 so' na camera do jogador */
+#define C_FRENTE  0x220
+#define C_CORPO   0x230
+
+#define P_IDX   0x010
+#define P_BTN   0x034
+#define P_POWL  0x1d4
+#define P_POWR  0x1d8
+#define P_MX    0x20c
+#define P_MY    0x210
+
+#define PI 3.14159265f
+
+/* ------------------------------ basico ------------------------------ */
+static int le(DWORD src, void *dst, DWORD n)
+{
+    SIZE_T lidos = 0;
+    return ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(DWORD_PTR)src, dst, n, &lidos) && lidos == n;
+}
+
+/* ------------------------------ matematica ------------------------------ */
+static float abs_f(float v) { return v < 0.0f ? -v : v; }
+static float prende(float v, float t) { return v > t ? t : v < -t ? -t : v; }
+static int sadio(float v, float teto)
+{
+    DWORD b = *(DWORD *)&v;
+    return ((b >> 23) & 0xff) != 0xff && abs_f(v) <= teto;
+}
+static int sadio3(const float *v) { return sadio(v[0], 1e7f) && sadio(v[1], 1e7f) && sadio(v[2], 1e7f); }
+static float embrulha(float a)
+{
+    float k = a * (1.0f / (2.0f * PI));
+    int n = (int)(k >= 0.0f ? k + 0.5f : k - 0.5f);
+    return a - (float)n * (2.0f * PI);
+}
+static float seno(float x)
+{
+    float x2;
+    x = embrulha(x);
+    if (x > PI * 0.5f) x = PI - x; else if (x < -PI * 0.5f) x = -PI - x;
+    x2 = x * x;
+    return x * (1.0f - x2 * (0.16666667f - x2 * (0.00833333f - x2 * (0.00019841f - x2 * 0.0000027557f))));
+}
+static float cosseno(float x) { return seno(x + PI * 0.5f); }
+static float raiz(float v)
+{
+    if (!(v > 0.0f)) return 0.0f;
+    __asm__("sqrtss %0, %0" : "+x"(v));
+    return v;
+}
+static float atan2_f(float y, float x)
+{
+    float ax = abs_f(x), ay = abs_f(y), a, t, r;
+    if (ax + ay < 1.0e-6f) return 0.0f;
+    a = ax > ay ? ay / ax : ax / ay;
+    t = a * a;
+    /* Hastings, erro < 1e-5 rad */
+    r = a * (0.9998660f + t * (-0.3302995f + t * (0.1801410f + t * (-0.0851330f + t * 0.0208351f))));
+    if (ay > ax) r = PI * 0.5f - r;
+    if (x < 0.0f) r = PI - r;
+    return y < 0.0f ? -r : r;
+}
+/* mao DIREITA, y pra cima: virar pra direita DIMINUI o angulo */
+static float rumo(const float *de, const float *para) { return atan2_f(para[0] - de[0], para[2] - de[2]); }
+static void gira(float *v, const float *c, float s, float k)
+{
+    float x = v[0] - c[0], z = v[2] - c[2];
+    v[0] = c[0] + x * k + z * s;
+    v[2] = c[2] - x * s + z * k;
+}
+
+/* ------------------------------ estado ------------------------------ */
+enum { FORA, PARADO, ANDANDO, ALINHA, MIRA };
+
+static volatile LONG livre = 1;            /* comeca LIGADA */
+static volatile LONG estado = FORA;
+static volatile LONG pedido_parar = 0, morreu = 0;
+static volatile LONG dentro = 0, dentro_pad = 0, dentro_mouse = 0, quadros = 0;
+static volatile float ajuste = 1.0f;       /* numpad +/- */
+
+static volatile float mx_pend = 0.0f;      /* mouse real ainda nao usado pela camera */
+static volatile float erro = 0.0f;         /* camera - corpo */
+static volatile float pow_l = 0.0f;
+static volatile LONG  usa_mouse = 1;
+static volatile DWORD t_cam = 0;           /* ultimo quadro da camera do jogador */
+static DWORD t_estado = 0;
+static int   firme = 0;                    /* quadros seguidos alinhado */
+static float yaw = 0.0f, resto = 0.0f, resto_v = 0.0f, peso = 0.0f;
+
+/* radianos de corpo por ponto de mouse: APRENDIDO jogando. [0] andando, [1] mirando */
+static float ganho[3] = { 0.0040f, 0.0040f, 0.0022f };   /* andando, mirando, correndo */
+static volatile LONG qual_g = 0;
+#define SENS   0.0008f                     /* camera: rad por ponto do mouse */
+#define SENS_V 0.0007f                     /* sobe/desce: quase igual a horizontal */
+static volatile float fov_quer = 5.0f;     /* graus a mais fora da mira */
+static volatile float mira_vel = 0.80f;    /* mirando: fracao do mouse que o jogo recebe */
+#define INCL_CIMA   0.70f                  /* limites do olhar (rad) */
+#define INCL_BAIXO -0.80f
+static volatile float extra_quer = 40.0f;  /* cm pra tras alem da camera do jogo */
+static float extra = 0.0f;
+static volatile LONG segue = 0;            /* F9 */
+static volatile LONG botoes = 0, cursor = 0;
+static volatile LONG virando = 0;          /* corpo ainda se alinhando */
+static float yaw_corpo = 0.0f;             /* pra onde o corpo tem que ir */
+/* inclinacao (elevacao do olhar, rad, + = pra cima) */
+static volatile float my_pend = 0.0f;
+static float incl = 0.0f, incl_ant = 0.0f; /* a minha / a do jogo no quadro anterior */
+static volatile float erro_v = 0.0f;       /* minha - do jogo */
+static float ganho_v = 0.00064f;           /* ritmo vertical DO JOGO, rad por ponto: medido (sinal = inverter Y) */
+static volatile float env_v = 0.0f;        /* mouse vertical que o jogo recebeu */
+static int   amostras_v = 0, jv_n = 0;
+static float jv_mouse = 0.0f, jv_abs = 0.0f, jv_incl = 0.0f, sobra_v = 0.0f;
+static volatile LONG pad_corre = 0;
+static float sobra_mx = 0.0f, sobra_my = 0.0f;  /* arredondamento do mouse na mira */
+static float sobra = 0.0f;                 /* arredondamento do mouse sintetico */
+static int   amostras[3];
+static volatile float env_soma = 0.0f;     /* mouse que o corpo recebeu na janela */
+static volatile float env_abs = 0.0f;
+static float corpo_soma = 0.0f, corpo_ant = 0.0f;
+static int   jan_n = 0, jan_est = -1;
+
+static int   tem_salvo = 0;
+static float s_jogo[9], s_meu[9];          /* pos, up, alvo: do jogo / o que escrevi */
+static BYTE *s_de = 0;
+static float fov_mais = 0.0f, s_fov = 0.0f, s_fov_meu = 0.0f;
+
+typedef void (__thiscall *pfnUpd)(void *self, float dt);
+typedef void (__thiscall *pfnPad)(void *self);
+static int g_cam = 0, g_mouse = 0;
+static pfnPad pad_tramp = 0;
+
+
+static int tecla(int vk)
+{
+#ifdef TESTE
+    return ((volatile BYTE *)0x01360000)[vk];
+#else
+    /* com outra janela na frente, as teclas nao sao pro jogo */
+    HWND w = GetForegroundWindow(); DWORD pid = 0;
+    if (w) { GetWindowThreadProcessId(w, &pid); if (pid != GetCurrentProcessId()) return 0; }
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+#endif
+}
+
+/* ------------------------------ a camera ------------------------------ */
+static void pega(BYTE *o, float *v)
+{
+    int i;
+    for (i = 0; i < 3; i++) {
+        v[i]     = *(float *)(o + C_POS  + i * 4);
+        v[i + 3] = *(float *)(o + C_UP   + i * 4);
+        v[i + 6] = *(float *)(o + C_ALVO + i * 4);
+    }
+}
+static void poe(BYTE *o, const float *v)
+{
+    int i;
+    for (i = 0; i < 3; i++) {
+        *(float *)(o + C_POS  + i * 4) = v[i];
+        *(float *)(o + C_UP   + i * 4) = v[i + 3];
+        *(float *)(o + C_ALVO + i * 4) = v[i + 6];
+    }
+}
+static void devolve(BYTE *o)
+{
+    float v[9]; int i;
+    if (!tem_salvo || s_de != o) return;
+    tem_salvo = 0;
+    /* sempre antes do update: o jogo interpola a partir deste valor */
+    if (*(DWORD *)(o + C_FOV) == *(DWORD *)&s_fov_meu) *(float *)(o + C_FOV) = s_fov;
+    pega(o, v);
+    /* se o jogo reescreveu (troca de cena), o valor novo dele e' que vale */
+    for (i = 0; i < 9; i++) if (*(DWORD *)&v[i] != *(DWORD *)&s_meu[i]) return;
+    poe(o, s_jogo);
+}
+
+/* janela curta; so' vale se o mouse foi todo pro mesmo lado (assim o atraso de
+   1-2 quadros do jogo quase nao pesa). converge em 2-3 janelas, depois assenta */
+static void aprende(float corpo)
+{
+    int qual = qual_g;
+    corpo_soma += embrulha(corpo - corpo_ant);
+    corpo_ant = corpo;
+    if (jan_est != qual || estado == PARADO) { jan_est = estado == PARADO ? -1 : qual; jan_n = 0; corpo_soma = env_soma = env_abs = 0.0f; return; }
+    if (++jan_n < 8) return;
+    if (env_abs > 3.0f && abs_f(corpo_soma) > 0.02f && abs_f(env_soma) > 0.85f * env_abs && abs_f(corpo_soma) < 2.8f) {
+        float k = -corpo_soma / env_soma;
+        if (k > 0.0008f && k < 0.0070f) {
+            float p = amostras[qual] < 4 ? 0.6f : amostras[qual] < 20 ? 0.2f : 0.03f;
+            ganho[qual] += (k - ganho[qual]) * p;
+            if (amostras[qual]++ == 0 && qual == 0 && amostras[1] == 0) ganho[1] = ganho[0];
+        }
+    }
+    jan_n = 0; corpo_soma = env_soma = env_abs = 0.0f;
+}
+
+static float elevacao(const float *de, const float *para)
+{
+    float x = para[0] - de[0], z = para[2] - de[2];
+    return atan2_f(para[1] - de[1], raiz(x * x + z * z));
+}
+/* gira na vertical, em volta do peito, no plano do olhar (fx,fz) */
+static void inclina(float *v, const float *c, float fx, float fz, float s, float k)
+{
+    float x = v[0] - c[0], y = v[1] - c[1], z = v[2] - c[2], a = x * fx + z * fz, n;
+    n = a * k - y * s;
+    v[1] = c[1] + a * s + y * k;
+    v[0] += (n - a) * fx;
+    v[2] += (n - a) * fz;
+}
+/* sobe/desce: direto do mouse, sem passar pelo jogo */
+static void vertical(float doj, float my, int correndo)
+{
+    float passo = doj - incl_ant, foi = env_v;
+    incl_ant = doj; env_v = 0.0f;
+    if (estado == MIRA) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
+    incl -= my * SENS_V * ajuste * (ganho_v < 0.0f ? -1.0f : 1.0f);
+    incl = incl > INCL_CIMA ? INCL_CIMA : incl < INCL_BAIXO ? INCL_BAIXO : incl;
+    /* aprende o ritmo do jogo com o que EU mando pra ele (serve pra levar a mira) */
+    if (correndo) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
+    jv_mouse += foi; jv_abs += abs_f(foi); jv_incl += passo;
+    if (++jv_n < 12) return;
+    if (jv_abs > 40.0f && abs_f(jv_mouse) > 0.85f * jv_abs) {
+        float k = -jv_incl / jv_mouse;
+        if (abs_f(k) > 0.0002f && abs_f(k) < 0.0080f) {
+            ganho_v += (k - ganho_v) * (amostras_v < 5 ? 0.5f : 0.1f);
+            amostras_v++;
+        }
+    }
+    jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f;
+}
+
+static void camera(BYTE *o)
+{
+    float v[9], pe[3], corpo, vis, vis_a, d, s, k, fov;
+    const float *fr = (const float *)(o + C_FRENTE);
+    float zero[3] = { 0.0f, 0.0f, 0.0f };
+    DWORD agora = GetTickCount();
+    LONG novo;
+    float mx, my, dist2, ex, el, el_a, dv, meio[3];
+    int correndo;
+    int i, mirando, andando;
+
+    if (!o[C_JOGADOR]) return;
+    pega(o, v);
+    for (i = 0; i < 3; i++) pe[i] = *(float *)(o + C_CORPO + i * 4);
+    fov = *(float *)(o + C_FOVA);
+    if (!sadio3(v) || !sadio3(v + 6) || !sadio3(pe) || !sadio(fr[0], 1.1f) || !sadio(fr[2], 1.1f)) { estado = FORA; return; }
+    if (abs_f(fr[0]) + abs_f(fr[2]) < 0.5f) { estado = FORA; return; }
+    /* enquadramento dirigido (cutscene, veiculo): a camera nao esta' no ombro */
+    if (abs_f(v[0] - pe[0]) + abs_f(v[1] - pe[1]) + abs_f(v[2] - pe[2]) > 700.0f) { estado = FORA; return; }
+
+    corpo = atan2_f(fr[0], fr[2]);
+    vis   = rumo(v, v + 6);
+    vis_a = rumo((float *)(o + C_POSA), (float *)(o + C_ALVA));
+
+    if (!livre || !usa_mouse || agora - t_cam > 1000) estado = FORA;
+    t_cam = agora;
+    mx = mx_pend; mx_pend = 0.0f;
+    my = my_pend; my_pend = 0.0f;
+    el   = elevacao(v, v + 6);
+    el_a = elevacao((float *)(o + C_POSA), (float *)(o + C_ALVA));
+    if (estado == FORA) {
+        /* entra colado na camera do jogo: sem pulo */
+        yaw = vis; corpo_ant = corpo; erro = 0.0f; fov_mais = 0.0f;
+        incl = el; incl_ant = el_a; erro_v = 0.0f;
+        if (!livre || !usa_mouse) return;
+        estado = PARADO; t_estado = agora;
+    }
+    aprende(corpo);
+
+    { const float *q = (const float *)(o + C_POSA);
+      float ax = q[0] - pe[0], az = q[2] - pe[2];
+      dist2 = ax * ax + az * az; }
+    mirando = (botoes & 2) || (dist2 < 130.0f * 130.0f && fov > 1.0f && fov < 38.0f);
+    andando = pow_l > 0.15f || tecla('W') || tecla('A') || tecla('S') || tecla('D');
+    novo = mirando ? (estado == MIRA ? MIRA : ALINHA) : andando ? ANDANDO : PARADO;
+
+    if (estado != MIRA) yaw = embrulha(yaw - mx * SENS * ajuste);
+    if (novo != estado) {
+        estado = novo; t_estado = agora; firme = 0; sobra = 0.0f;
+        virando = novo == ANDANDO || novo == ALINHA;
+        yaw_corpo = yaw;               /* direcao decidida AGORA */
+    }
+    if (estado == ALINHA || (estado == ANDANDO && segue)) { yaw_corpo = yaw; virando = 1; }
+
+    correndo = estado == ANDANDO && (pad_corre || tecla(VK_SHIFT));
+    qual_g = (estado == MIRA || estado == ALINHA) ? 1 : correndo ? 2 : 0;
+    vertical(el_a, my, correndo);
+    erro_v = incl - el_a;
+
+    erro = embrulha(yaw_corpo - vis_a);
+    firme = abs_f(erro) < 0.04f &&
+            (estado != ALINHA || abs_f(erro_v) < 0.06f || agora - t_estado > 500) ? firme + 1 : 0;
+    if (estado == ANDANDO && !segue && virando && (firme >= 3 || agora - t_estado > 1500)) virando = 0;
+    if (estado == ALINHA && (firme >= 3 || agora - t_estado > 900)) { estado = MIRA; t_estado = agora; resto = erro; resto_v = erro_v; peso = 1.0f; }
+
+    d = embrulha(yaw - vis);
+    dv = incl - el;
+    if (estado == MIRA) {
+        /* entrega suave: some com o que faltou alinhar e com a minha suavizacao */
+        resto *= 0.80f; resto_v *= 0.80f; peso *= 0.80f;
+        if (peso < 0.002f) { peso = 0.0f; resto = 0.0f; resto_v = 0.0f; }
+        d = resto + peso * embrulha(vis_a - vis);
+        yaw = embrulha(vis + d);
+        dv = resto_v + peso * (el_a - el);
+        incl = el + dv;
+    }
+
+    /* afasta na linha do olhar. some na mira (o laser tem que bater) e quando
+       o proprio jogo puxou a camera por causa de parede */
+    ex = estado == MIRA || estado == ALINHA ? 0.0f : extra_quer;
+    if (ex > 0.0f && dist2 < 150.0f * 150.0f) ex = dist2 < 115.0f * 115.0f ? 0.0f : ex * (dist2 - 13225.0f) / 9275.0f;
+    if (abs_f(incl) > 0.15f) ex *= 1.15f - abs_f(incl);      /* olhando muito pra cima/baixo chega perto: teto e chao */
+    extra += (ex - extra) * 0.12f;
+    /* campo de visao: abre fora da mira, some mirando (zoom e laser iguais aos do jogo) */
+    fov_mais += ((estado == MIRA || estado == ALINHA ? 0.0f : fov_quer) - fov_mais) * 0.12f;
+    if (abs_f(fov_mais) < 0.01f) fov_mais = 0.0f;
+    if (d == 0.0f && dv == 0.0f && abs_f(extra) < 0.05f && fov_mais == 0.0f) return;
+    s_fov = s_fov_meu = *(float *)(o + C_FOV);
+    if (sadio(s_fov, 120.0f) && s_fov > 5.0f) { s_fov_meu = s_fov + fov_mais; *(float *)(o + C_FOV) = s_fov_meu; }
+    for (i = 0; i < 9; i++) s_jogo[i] = v[i];
+    s = seno(d); k = cosseno(d);
+    gira(v, pe, s, k); gira(v + 3, zero, s, k); gira(v + 6, pe, s, k);
+    {   /* eixo do CORPO (o olhar e' um pouco virado pra dentro por causa do ombro).
+           correndo, a camera do jogo vem uns 15 cm atrasada: o centro vai junto,
+           senao esse atraso vira altura quando eu inclino */
+        float eixo = yaw + embrulha(corpo - vis_a), fx = seno(eixo), fz = cosseno(eixo);
+        const float *pa = (const float *)(o + C_POSA), *aa = (const float *)(o + C_ALVA);
+        meio[0] = pe[0] + prende((s_jogo[0] - pa[0] + s_jogo[6] - aa[0]) * 0.5f, 60.0f);
+        meio[1] = pe[1] + 150.0f;
+        meio[2] = pe[2] + prende((s_jogo[2] - pa[2] + s_jogo[8] - aa[2]) * 0.5f, 60.0f);
+        gira(meio, pe, s, k);
+        s = seno(dv); k = cosseno(dv);
+        inclina(v, meio, fx, fz, s, k); inclina(v + 6, meio, fx, fz, s, k); inclina(v + 3, zero, fx, fz, s, k); }
+    {   float x = v[6] - v[0], y = v[7] - v[1], z = v[8] - v[2], n = raiz(x * x + y * y + z * z);
+        if (n > 1.0f) { n = extra / n; v[0] -= x * n; v[1] -= y * n; v[2] -= z * n; } }
+    if (v[1] < pe[1] + 35.0f && v[7] > v[1] + 1.0f) {    /* chao: chega perto na linha do olhar, sem mudar o angulo */
+        float n = (pe[1] + 35.0f - v[1]) / (v[7] - v[1]);
+        if (n > 0.7f) n = 0.7f;
+        for (i = 0; i < 3; i++) v[i] += (v[i + 6] - v[i]) * n;
+    }
+    poe(o, v);
+    for (i = 0; i < 9; i++) s_meu[i] = v[i];
+    s_de = o; tem_salvo = 1;
+}
+
+static void __thiscall upd_hook(void *self, float dt)
+{
+    __atomic_add_fetch(&dentro, 1, __ATOMIC_SEQ_CST);
+    devolve((BYTE *)self);
+    ((pfnUpd)(DWORD_PTR)UPD_ESPERADO)(self, dt);
+    quadros++;
+    if (!pedido_parar) camera((BYTE *)self);
+    __atomic_add_fetch(&dentro, -1, __ATOMIC_SEQ_CST);
+}
+
+/* ------------------------------ o mouse ------------------------------ */
+static void __thiscall mouse_hook(void *self)
+{
+    BYTE *m = (BYTE *)self;
+    int cru, cy; float env;
+    __atomic_add_fetch(&dentro_mouse, 1, __ATOMIC_SEQ_CST);
+    ((pfnPad)(DWORD_PTR)MOUSE_UPD)(self);
+    cru = *(int *)(m + M_DX);
+    botoes = *(LONG *)(m + M_BOTOES);
+    cursor = m[M_CURSOR];
+    env = (float)cru;
+    if (cru) usa_mouse = 1;
+    if (!pedido_parar && livre && estado != FORA && GetTickCount() - t_cam < 200 && cru < 4000 && cru > -4000) {
+        mx_pend += (float)cru;
+        cy = *(int *)(m + M_DY);
+        if (cy > -4000 && cy < 4000) { my_pend += (float)cy; }
+        /* comecando a mirar: leva a mira do jogo pra altura que ele esta' olhando.
+           fora da mira: o jogo fica olhando reto (zoom e distancia constantes) */
+        if (estado != MIRA) {
+            float q = estado == ALINHA ? erro_v : incl - erro_v, e = 0.0f;   /* incl - erro_v = o olhar do jogo */
+            if (estado != ALINHA) q = abs_f(q) > 0.07f ? -q : 0.0f;
+            if (q != 0.0f) e = prende(-q * 0.25f / ganho_v, estado == ALINHA ? 90.0f : 25.0f) + sobra_v;
+            *(int *)(m + M_DY) = (int)e; sobra_v = e - (float)(int)e;
+            env_v += (float)(int)e;
+        }
+        if (estado != MIRA) {
+            env = 0.0f;
+            if (virando) {
+                float k = ganho[qual_g];
+                env = prende(-erro * (estado == ALINHA ? 0.25f : 0.16f) / k, 0.30f / k) + sobra;
+                cru = (int)env; sobra = env - (float)cru; env = (float)cru;
+            }
+            *(int *)(m + M_DX) = (int)env;
+            sobra_mx = sobra_my = 0.0f;
+        } else {
+            float e = (float)cru * mira_vel + sobra_mx;
+            *(int *)(m + M_DX) = (int)e; sobra_mx = e - (float)(int)e; env = (float)(int)e;
+            if (cy > -4000 && cy < 4000) {
+                e = (float)cy * mira_vel + sobra_my;
+                *(int *)(m + M_DY) = (int)e; sobra_my = e - (float)(int)e;
+            }
+        }
+        env_soma += env; env_abs += abs_f(env);
+    }
+    __atomic_add_fetch(&dentro_mouse, -1, __ATOMIC_SEQ_CST);
+}
+/* o pad agora eu so' LEIO: controle na mao = camera original do jogo */
+static void __thiscall pad_hook(void *self)
+{
+    __atomic_add_fetch(&dentro_pad, 1, __ATOMIC_SEQ_CST);
+    if (pad_tramp) pad_tramp(self);
+    if (!pedido_parar && self && *(DWORD *)((BYTE *)self + P_IDX) == 0) {
+        float l = *(float *)((BYTE *)self + P_POWL), r = *(float *)((BYTE *)self + P_POWR);
+        pow_l = sadio(l, 10.0f) ? l : 0.0f;
+        pad_corre = (*(DWORD *)((BYTE *)self + P_BTN) & 0x4000) != 0;   /* so' ao correr */
+        if (sadio(r, 10.0f) && r > 0.35f) usa_mouse = 0;
+    }
+    __atomic_add_fetch(&dentro_pad, -1, __ATOMIC_SEQ_CST);
+}
+
+/* ------------------------------ ganchos ------------------------------ */
+static BYTE tramp[16];
+static unsigned long long bytes_orig = 0;
+static int patch_posto = 0;
+
+static int troca_slot(DWORD onde, DWORD de, DWORD para)
+{
+    DWORD velho = 0, atual = 0;
+    if (!le(onde, &atual, 4) || atual != de) return 0;
+    if (!VirtualProtect((void *)(DWORD_PTR)onde, 4, PAGE_EXECUTE_READWRITE, &velho)) return 0;
+    *(DWORD *)(DWORD_PTR)onde = para;
+    VirtualProtect((void *)(DWORD_PTR)onde, 4, velho, &velho);
+    return 1;
+}
+#define ONDE_CAM   (VT_CAM + 0x40)
+#define ONDE_MOUSE (VT_MOUSE + 0x18)
+static void instala_hook(void)
+{
+    if (!g_cam)   g_cam   = troca_slot(ONDE_CAM,   UPD_ESPERADO, (DWORD)(DWORD_PTR)&upd_hook);
+    if (!g_mouse) g_mouse = troca_slot(ONDE_MOUSE, MOUSE_UPD,    (DWORD)(DWORD_PTR)&mouse_hook);
+}
+static void tira_hook(void)
+{
+    int i;
+    if (g_cam)   troca_slot(ONDE_CAM,   (DWORD)(DWORD_PTR)&upd_hook,   UPD_ESPERADO);
+    if (g_mouse) troca_slot(ONDE_MOUSE, (DWORD)(DWORD_PTR)&mouse_hook, MOUSE_UPD);
+    g_cam = g_mouse = 0;
+    for (i = 0; i < 200 && (dentro || dentro_mouse); i++) Sleep(10);
+    Sleep(ESPERA);
+}
+/* desvio de 5 bytes na entrada do cPad::update; troca atomica de 8 bytes */
+static int poe_patch(void)
+{
+    static const BYTE esperado[6] = { 0x83, 0xec, 0x28, 0x0f, 0x57, 0xc0 };
+    unsigned long long atual, novo;
+    DWORD velho = 0, rel; int i;
+    if (patch_posto) return 1;
+    if (!le(PAD_UPD, &atual, 8)) return 0;
+    for (i = 0; i < 6; i++) if (((BYTE *)&atual)[i] != esperado[i]) return 0;
+    for (i = 0; i < 6; i++) tramp[i] = esperado[i];
+    tramp[6] = 0xe9;
+    rel = PAD_UPD_2 - ((DWORD)(DWORD_PTR)tramp + 11);
+    for (i = 0; i < 4; i++) tramp[7 + i] = (BYTE)(rel >> (8 * i));
+    if (!VirtualProtect(tramp, sizeof(tramp), PAGE_EXECUTE_READWRITE, &velho)) return 0;
+    pad_tramp = (pfnPad)(DWORD_PTR)tramp;
+    rel = (DWORD)(DWORD_PTR)&pad_hook - (PAD_UPD + 5);
+    novo = atual;
+    ((BYTE *)&novo)[0] = 0xe9;
+    for (i = 0; i < 4; i++) ((BYTE *)&novo)[1 + i] = (BYTE)(rel >> (8 * i));
+    if (!VirtualProtect((void *)PAD_UPD, 8, PAGE_EXECUTE_READWRITE, &velho)) return 0;
+    bytes_orig = atual;
+    patch_posto = __sync_val_compare_and_swap((unsigned long long *)PAD_UPD, atual, novo) == atual;
+    VirtualProtect((void *)PAD_UPD, 8, velho, &velho);
+    return patch_posto;
+}
+static void tira_patch(void)
+{
+    DWORD velho = 0; unsigned long long atual; int i;
+    if (!patch_posto) return;
+    if (le(PAD_UPD, &atual, 8) && VirtualProtect((void *)PAD_UPD, 8, PAGE_EXECUTE_READWRITE, &velho)) {
+        __sync_val_compare_and_swap((unsigned long long *)PAD_UPD, atual, bytes_orig);
+        VirtualProtect((void *)PAD_UPD, 8, velho, &velho);
+    }
+    patch_posto = 0;
+    for (i = 0; i < 300 && dentro_pad; i++) Sleep(10);
+    Sleep(ESPERA);
+}
+
+/* ------------------------------ thread ------------------------------ */
+#ifdef TESTE
+static void ajustes(int gravar) { (void)gravar; }
+#else
+/* camera-moderna.ini, ao lado do jogo. as teclas gravam nele na hora */
+static char ini[MAX_PATH + 32];
+static void c_int(char *d, int v)
+{
+    char t[12]; int n = 0; unsigned u = v < 0 ? (unsigned)-v : (unsigned)v;
+    if (v < 0) *d++ = '-';
+    do { t[n++] = (char)('0' + u % 10); u /= 10; } while (u);
+    while (n) *d++ = t[--n];
+    *d = 0;
+}
+static int arred(float v) { return (int)(v < 0.0f ? v - 0.5f : v + 0.5f); }
+static int pega_ini(const char *nome, int padrao, int menor, int maior)
+{
+    int v = (int)GetPrivateProfileIntA("camera", nome, padrao, ini);
+    return v < menor ? menor : v > maior ? maior : v;
+}
+static void poe_ini(const char *nome, int v)
+{
+    char t[16]; c_int(t, v);
+    WritePrivateProfileStringA("camera", nome, t, ini);
+}
+static void ajustes(int gravar)
+{
+    if (!gravar) {
+        const char *nome = "camera-moderna.ini"; int i, n = 0;
+        GetModuleFileNameA(NULL, ini, MAX_PATH);
+        for (i = 0; ini[i]; i++) if (ini[i] == '\\') n = i + 1;
+        for (i = 0; nome[i]; i++) ini[n + i] = nome[i];
+        ini[n + i] = 0;
+        extra_quer = (float)pega_ini("distancia_cm", 70, -50, 210);
+        ajuste     = (float)pega_ini("sensibilidade", 100, 25, 400) / 100.0f;
+        mira_vel   = (float)pega_ini("sensibilidade_mira", 80, 20, 200) / 100.0f;
+        fov_quer   = (float)pega_ini("campo_de_visao_extra", 5, 0, 30);
+        segue      = pega_ini("modo_re4", 1, 0, 1);
+    }
+    poe_ini("distancia_cm", arred(extra_quer));
+    poe_ini("sensibilidade", arred(ajuste * 100.0f));
+    poe_ini("sensibilidade_mira", arred(mira_vel * 100.0f));
+    poe_ini("campo_de_visao_extra", arred(fov_quer));
+    poe_ini("modo_re4", segue ? 1 : 0);
+}
+#endif
+static int nova(int vk, int *antes)
+{
+    int agora = tecla(vk), r = agora && !*antes;
+    *antes = agora; return r;
+}
+static DWORD WINAPI trabalho(LPVOID arg)
+{
+    int f7 = 0, f9 = 0, f5 = 0, f6 = 0, mais = 0, menos = 0;
+    (void)arg;
+#ifndef TESTE
+    Sleep(20000);    /* o SteamStub ainda esta' descriptografando o jogo */
+    if ((DWORD)(DWORD_PTR)GetModuleHandleA(NULL) != 0x400000u) { morreu = 1; return 0; }
+#endif
+    ajustes(0);
+    while (!pedido_parar) {
+        float e0 = extra_quer, a0 = ajuste; LONG s0 = segue;
+        instala_hook(); poe_patch();
+        if (nova(VK_F7, &f7)) livre = !livre;
+        if (nova(VK_F9, &f9)) segue = !segue;
+        if (nova(VK_F5, &f5) && extra_quer < 200.0f) extra_quer += 15.0f;
+        if (nova(VK_F6, &f6) && extra_quer > -40.0f) extra_quer -= 15.0f;
+        if (nova(VK_ADD, &mais) && ajuste < 4.0f) ajuste *= 1.15f;
+        if (nova(VK_SUBTRACT, &menos) && ajuste > 0.25f) ajuste *= 0.87f;
+        if (e0 != extra_quer || a0 != ajuste || s0 != segue) ajustes(1);
+        Sleep(25);
+    }
+    morreu = 1;
+    return 0;
+}
+
+/* ------------------------------ liga / desliga ------------------------------ */
+void WINAPI camera_liga(void)
+{
+    DWORD tid; HANDLE h;
+    pedido_parar = 0; morreu = 0;
+    h = CreateThread(NULL, 0, trabalho, NULL, 0, &tid);
+    if (h) CloseHandle(h);
+}
+void WINAPI camera_desliga(void)
+{
+    int i;
+    pedido_parar = 1;
+    for (i = 0; i < 200 && !morreu; i++) Sleep(25);
+    tira_hook();
+    tira_patch();
+    Sleep(ESPERA);
+}
+#ifdef TESTE
+BOOL WINAPI DllMain(HINSTANCE h, DWORD razao, LPVOID r) { (void)h; (void)r; (void)razao; return TRUE; }
+#endif

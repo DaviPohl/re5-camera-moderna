@@ -1,0 +1,13 @@
+LIBRARY kernel32.dll
+EXPORTS
+ GetCommandLineA@0
+ GetModuleFileNameA@12
+ SetCurrentDirectoryA@4
+ CreateProcessA@40
+ CloseHandle@4
+ WaitForSingleObject@8
+ GetExitCodeProcess@8
+ ExitProcess@4
+ CreateFileA@28
+ WriteFile@20
+ Sleep@4

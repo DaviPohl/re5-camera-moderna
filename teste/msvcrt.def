@@ -1,0 +1,11 @@
+LIBRARY msvcrt.dll
+EXPORTS
+  printf
+  sin
+  cos
+  atan2
+  _hypot
+  rand
+  srand
+  memset
+  memcpy

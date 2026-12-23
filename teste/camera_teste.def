@@ -1,0 +1,4 @@
+LIBRARY camera_teste.dll
+EXPORTS
+  camera_liga
+  camera_desliga
