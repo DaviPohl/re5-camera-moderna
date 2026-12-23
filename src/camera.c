@@ -62,6 +62,15 @@ int _fltused = 0x9875;
 #define S_NA_TELA    0x34
 #define CTRL_BASE    0x380  /* uCameraCtrl -> uCameraBase */
 
+/* personagem: a camera aponta pra ele; posicao, rotacao (quaternion, so' em y) */
+#define CAM_DONO     (-0x380 + 0x140)
+#define U_POS        0x30
+#define U_QUAT       0x40
+/* sKeyboard: mapa de bits por tecla (VK). agora, apertou, mudou, repetiu */
+#define VT_TECLADO   0x010b8cf8u
+#define TECLADO_UPD  0x00665030u
+#define T_AGORA      0x120
+
 /* sPad do jogo: copia o XInput cru (direita e cima positivos) em cada controle */
 #define VT_SPAD      0x00f5fcd4u
 #define SPAD_UPD     0x0079a9e0u
@@ -186,12 +195,23 @@ static float yaw_corpo = 0.0f;             /* pra onde o corpo tem que ir */
 static volatile float my_pend = 0.0f;
 static float incl = 0.0f, incl_ant = 0.0f; /* a minha / a do jogo no quadro anterior */
 static volatile float erro_v = 0.0f;       /* minha - do jogo */
-static float ganho_v = 0.00064f;           /* ritmo vertical DO JOGO, rad por ponto: medido (sinal = inverter Y) */
+static float ganho_v = 0.00032f;           /* ritmo vertical DO JOGO, rad por ponto: medido (sinal = inverter Y) */
 static volatile float env_v = 0.0f;        /* mouse vertical que o jogo recebeu */
 static int   amostras_v = 0, jv_n = 0;
 static float jv_mouse = 0.0f, jv_abs = 0.0f, jv_incl = 0.0f, sobra_v = 0.0f;
 static volatile LONG pad_corre = 0;
 static float sobra_mx = 0.0f, sobra_my = 0.0f;  /* arredondamento do mouse na mira */
+static volatile LONG  diag = 0;            /* W+A = 1, W+D = -1: o corpo vira 45 graus e o jogo so' ve o W */
+static LONG  diag_ant = 0;
+static float yaw_base = 0.0f;
+static volatile float el_jogo = 0.0f, alvo_v = 0.0f, soma_e = 0.0f;
+static volatile DWORD t_mira = 0;          /* quando clicou pra mirar */
+/* giro do corpo: o jogo limita a uns 110 graus/s; eu completo */
+static float corpo_meu = 0.0f, corpo_pre = 0.0f, desvio = 0.0f;
+static int   giro_ok = 0, giro_voto = 0, giro_fora = 0, giro_escrevi = 0;
+static BYTE *giro_de = 0;
+#define GIRO_K   14.0f                     /* 1/s: quao rapido alcanca */
+#define GIRO_MAX 8.5f                      /* rad/s */
 static float sobra = 0.0f;                 /* arredondamento do mouse sintetico */
 static int   amostras[3];
 static volatile float env_soma = 0.0f;     /* mouse que o corpo recebeu na janela */
@@ -206,7 +226,7 @@ static float fov_mais = 0.0f, s_fov = 0.0f, s_fov_meu = 0.0f;
 
 typedef void (__thiscall *pfnUpd)(void *self, float dt);
 typedef void (__thiscall *pfnPad)(void *self);
-static int g_cam = 0, g_mouse = 0, g_spad = 0;
+static int g_cam = 0, g_mouse = 0, g_spad = 0, g_tec = 0;
 static pfnPad pad_tramp = 0;
 
 
@@ -330,6 +350,38 @@ static int na_tela(BYTE *o, DWORD agora)
     return 1;
 }
 
+static float relogio(int q);
+/* o jogo vira o corpo devagar (110 graus/s). aqui eu completo o giro que ELE ja'
+   comecou: se ele nao esta' aceitando girar (escada, golpe, cena), nao faco nada */
+static void gira_corpo(BYTE *o, const float *pe, float vis_a)
+{
+    BYTE *u = *(BYTE **)(o + CAM_DONO); float *q, a, dele, falta, dt = relogio(1), passo;
+    if (!u || giro_fora) return;
+    q = (float *)(u + U_QUAT);
+    if (!sadio(q[1], 1.01f) || !sadio(q[3], 1.01f) || !sadio(q[0], 0.02f) || !sadio(q[2], 0.02f) ||
+        abs_f(q[1] * q[1] + q[3] * q[3] - 1.0f) > 0.01f || abs_f(*(float *)(u + U_POS) - pe[0]) > 150.0f ||
+        abs_f(*(float *)(u + U_POS + 8) - pe[2]) > 150.0f) { giro_de = 0; giro_ok = 0; giro_escrevi = 0; return; }
+    a = embrulha(2.0f * atan2_f(q[1], q[3]));
+    if (giro_de != u) { giro_de = u; corpo_meu = corpo_pre = a; desvio = embrulha(vis_a - a); giro_ok = 0; giro_escrevi = 0; }
+    dele = embrulha(a - corpo_meu);
+    if (giro_escrevi) {     /* o que eu escrevi ficou? se o jogo desfaz, desisto de vez */
+        giro_voto += abs_f(dele) <= abs_f(embrulha(a - corpo_pre)) ? 1 : -2;
+        if (giro_voto > 40) giro_voto = 40;
+        if (giro_voto < -20) { giro_fora = 1; return; }
+        giro_escrevi = 0;
+    }
+    desvio += embrulha(vis_a - a - desvio) * prende(dt * 2.0f, 1.0f);     /* camera do jogo x corpo: devagar */
+    falta = embrulha(yaw_corpo - desvio - a);
+    if (abs_f(dele) > 0.004f && dele * falta > 0.0f) giro_ok = 4; else if (giro_ok > 0) giro_ok--;
+    corpo_meu = corpo_pre = a;
+    if (!virando || estado == MIRA || estado == PARADO || !giro_ok || abs_f(falta) < 0.03f || dt <= 0.0f) return;
+    passo = falta * prende(dt * GIRO_K, 0.5f);
+    passo = prende(passo, GIRO_MAX * dt);
+    a = embrulha(a + passo); corpo_meu = a; giro_escrevi = abs_f(passo) > 0.01f;
+    { float m = q[3] * cosseno(a * 0.5f) + q[1] * seno(a * 0.5f) < 0.0f ? -1.0f : 1.0f;
+      q[1] = m * seno(a * 0.5f); q[3] = m * cosseno(a * 0.5f); }
+}
+
 static void camera(BYTE *o)
 {
     float v[9], pe[3], corpo, vis, vis_a, d, s, k, fov;
@@ -382,20 +434,34 @@ static void camera(BYTE *o)
     if (novo != estado) {
         estado = novo; t_estado = agora; firme = 0; sobra = 0.0f;
         virando = novo == ANDANDO || novo == ALINHA;
+        if (novo == ALINHA) { t_mira = agora; soma_e = 0.0f; }
+        yaw_base = yaw; diag_ant = 0;
         yaw_corpo = yaw;               /* direcao decidida AGORA */
     }
     if (estado == ALINHA || (estado == ANDANDO && segue)) { yaw_corpo = yaw; virando = 1; }
+    if (estado == ANDANDO) {
+        LONG g = diag;
+        if (!segue) {
+            if (g != diag_ant) { virando = 1; firme = 0; t_estado = agora; yaw_base = yaw; }
+            yaw_corpo = yaw_base;
+        }
+        diag_ant = g;
+        yaw_corpo = embrulha(yaw_corpo + (float)g * (PI * 0.25f));
+    }
 
     correndo = estado == ANDANDO && (pad_corre || tecla(VK_SHIFT));
     qual_g = (estado == MIRA || estado == ALINHA) ? 1 : correndo ? 2 : 0;
     vertical(el_a, my, py, correndo);
     erro_v = incl - el_a;
+    el_jogo = el_a;
 
     erro = embrulha(yaw_corpo - vis_a);
     firme = abs_f(erro) < (modo_pad ? 0.07f : 0.04f) &&
-            (estado != ALINHA || abs_f(erro_v) < 0.06f || agora - t_estado > (DWORD)(modo_pad ? 1200 : 500)) ? firme + 1 : 0;
+            (estado != ALINHA || abs_f(erro_v) < 0.06f || agora - t_estado > (DWORD)(modo_pad ? 1200 : 900)) ? firme + 1 : 0;
     if (estado == ANDANDO && !segue && virando && (firme >= 3 || agora - t_estado > 1500)) virando = 0;
-    if (estado == ALINHA && (firme >= 3 || agora - t_estado > (DWORD)(modo_pad ? 1600 : 900))) { estado = MIRA; t_estado = agora; resto = erro; resto_v = erro_v; peso = 1.0f; }
+    if (estado == ALINHA && ((firme >= 3 && agora - t_mira > 700) || agora - t_estado > (DWORD)(modo_pad ? 1600 : 1000))) { estado = MIRA; t_estado = agora; alvo_v = incl; resto = erro; resto_v = erro_v; peso = 1.0f; }
+
+    gira_corpo(o, pe, vis_a);
 
     d = embrulha(yaw - vis);
     dv = incl - el;
@@ -495,7 +561,9 @@ static void __thiscall mouse_hook(void *self)
             float q = estado == ALINHA ? erro_v : incl - erro_v, e = 0.0f;   /* incl - erro_v = o olhar do jogo */
             if (estado != ALINHA) q = abs_f(q) > 0.07f ? -q : 0.0f;
             if (modo_pad) q = 0.0f;              /* quem guia o jogo e' o analogico virtual */
-            if (q != 0.0f) e = prende(-q * 0.25f / ganho_v, estado == ALINHA ? 90.0f : 25.0f) + sobra_v;
+            if (estado == ALINHA && !modo_pad) {     /* + soma: vence o jogo puxando pro centro */
+                soma_e = prende(soma_e + q * 0.06f, 0.15f); q += soma_e * 0.5f; }
+            if (q != 0.0f) e = prende(-q * 0.35f / ganho_v, estado == ALINHA ? 220.0f : 40.0f) + sobra_v;
             *(int *)(m + M_DY) = (int)e; sobra_v = e - (float)(int)e;
             env_v += (float)(int)e;
         }
@@ -513,6 +581,10 @@ static void __thiscall mouse_hook(void *self)
             *(int *)(m + M_DX) = (int)e; sobra_mx = e - (float)(int)e; env = (float)(int)e;
             if (cy > -4000 && cy < 4000) {
                 e = (float)cy * mira_vel + sobra_my;
+                /* logo depois do clique: sem mexer o mouse, a altura fica onde estava */
+                if (cy) alvo_v = el_jogo;
+                else if (!modo_pad && GetTickCount() - t_mira < 1700 && abs_f(alvo_v - el_jogo) > 0.008f && abs_f(alvo_v - el_jogo) < 0.5f)
+                    e = prende(-(alvo_v - el_jogo) * 0.30f / ganho_v, 120.0f) + sobra_my;
                 *(int *)(m + M_DY) = (int)e; sobra_my = e - (float)(int)e;
             }
         }
@@ -520,16 +592,34 @@ static void __thiscall mouse_hook(void *self)
     }
     __atomic_add_fetch(&dentro_mouse, -1, __ATOMIC_SEQ_CST);
 }
+/* ------------------------------ o teclado ------------------------------ */
+/* W+A / W+D: o jogo larga a corrida e anda de lado. escondo o A/D dele e viro o corpo 45 graus */
+static void __thiscall teclado_hook(void *self)
+{
+    DWORD *b; LONG g = 0; int i;
+    __atomic_add_fetch(&dentro_mouse, 1, __ATOMIC_SEQ_CST);
+    ((pfnPad)(DWORD_PTR)TECLADO_UPD)(self);
+    b = (DWORD *)((BYTE *)self + T_AGORA) + 2;       /* VK 0x40..0x5f */
+#define BIT(t) (1u << ((t) & 31))
+    if (!pedido_parar && livre && estado == ANDANDO && !modo_pad && GetTickCount() - t_cam < 200 &&
+        (*b & BIT('W')) && !(*b & BIT('S'))) {
+        g = ((*b & BIT('A')) ? 1 : 0) - ((*b & BIT('D')) ? 1 : 0);
+        if (g) for (i = 0; i < 6; i++) if (i != 1) b[i * 8] &= ~(BIT('A') | BIT('D'));
+    }
+    diag = g;
+    __atomic_add_fetch(&dentro_mouse, -1, __ATOMIC_SEQ_CST);
+}
+
 /* ------------------------------ o controle ------------------------------ */
-static float tempo(void)      /* segundos desde a ultima chamada */
+static float relogio(int q)      /* segundos desde a ultima chamada (q: quem pergunta) */
 {
 #ifdef TESTE
-    static DWORD ant = 0; DWORD n = GetTickCount(); float r = (float)(int)(n - ant) * 0.001f; ant = n;
+    static DWORD ant[2]; DWORD n = GetTickCount(); float r = (float)(int)(n - ant[q]) * 0.001f; ant[q] = n;
 #else
-    static LARGE_INTEGER ant; static float freq = 0.0f; LARGE_INTEGER n; float r;
+    static LARGE_INTEGER ant[2]; static float freq = 0.0f; LARGE_INTEGER n; float r;
     if (freq == 0.0f) { QueryPerformanceFrequency(&n); freq = (float)(int)n.u.LowPart; }
     QueryPerformanceCounter(&n);
-    r = (float)(int)(n.u.LowPart - ant.u.LowPart) / freq; ant = n;
+    r = (float)(int)(n.u.LowPart - ant[q].u.LowPart) / freq; ant[q] = n;
 #endif
     return r > 0.0f && r < 0.1f ? r : 0.0f;
 }
@@ -546,7 +636,7 @@ static void __thiscall spad_hook(void *self)
     BYTE *d; int i; float dt, x, y, n, f;
     __atomic_add_fetch(&dentro_mouse, 1, __ATOMIC_SEQ_CST);
     ((pfnPad)(DWORD_PTR)SPAD_UPD)(self);
-    dt = tempo();
+    dt = relogio(0);
     for (i = 0; i < 2; i++) {
         d = (BYTE *)self + i * S_PASSO;
         if (*(int *)(d + S_RX) > 9000 || *(int *)(d + S_RX) < -9000 || *(int *)(d + S_RY) > 9000 || *(int *)(d + S_RY) < -9000 ||
@@ -605,9 +695,11 @@ static int troca_slot(DWORD onde, DWORD de, DWORD para)
 #define ONDE_CAM   (VT_CAM + 0x40)
 #define ONDE_MOUSE (VT_MOUSE + 0x18)
 #define ONDE_SPAD  (VT_SPAD + 0x18)
+#define ONDE_TEC   (VT_TECLADO + 0x18)
 static void instala_hook(void)
 {
     if (!g_cam)   g_cam   = troca_slot(ONDE_CAM,   UPD_ESPERADO, (DWORD)(DWORD_PTR)&upd_hook);
+    if (!g_tec)   g_tec   = troca_slot(ONDE_TEC,   TECLADO_UPD,  (DWORD)(DWORD_PTR)&teclado_hook);
     if (!g_spad)  g_spad  = troca_slot(ONDE_SPAD,  SPAD_UPD,     (DWORD)(DWORD_PTR)&spad_hook);
     if (!g_mouse) g_mouse = troca_slot(ONDE_MOUSE, MOUSE_UPD,    (DWORD)(DWORD_PTR)&mouse_hook);
 }
@@ -617,7 +709,8 @@ static void tira_hook(void)
     if (g_cam)   troca_slot(ONDE_CAM,   (DWORD)(DWORD_PTR)&upd_hook,   UPD_ESPERADO);
     if (g_mouse) troca_slot(ONDE_MOUSE, (DWORD)(DWORD_PTR)&mouse_hook, MOUSE_UPD);
     if (g_spad)  troca_slot(ONDE_SPAD,  (DWORD)(DWORD_PTR)&spad_hook,  SPAD_UPD);
-    g_cam = g_mouse = g_spad = 0;
+    if (g_tec)   troca_slot(ONDE_TEC,   (DWORD)(DWORD_PTR)&teclado_hook, TECLADO_UPD);
+    g_cam = g_mouse = g_spad = g_tec = 0;
     for (i = 0; i < 200 && (dentro || dentro_mouse); i++) Sleep(10);
     Sleep(ESPERA);
 }

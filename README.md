@@ -60,6 +60,7 @@ Apague `dinput8.dll` e `camera-moderna.ini` da pasta do jogo.
 - Feito para a versão atual da Steam. Em outra versão do jogo, o mod não acha o que procura e não faz nada.
 - **Testado só no Linux, com Proton.** No Windows ainda não foi testado.
 - No teclado, o mod espera andar no WASD e correr no Shift.
+- W+A e W+D correm na diagonal de verdade (o personagem vira 45° em vez de andar de lado). No controle isso ainda é o do jogo.
 - Se você já usa outro mod com `dinput8.dll`, os dois não funcionam juntos.
 - O antivírus pode reclamar, porque o mod altera o jogo na memória. O código está todo aqui.
 - Encostado numa parede, girando a câmera, às vezes dá para ver através dela.
