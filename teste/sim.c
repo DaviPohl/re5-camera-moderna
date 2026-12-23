@@ -131,7 +131,7 @@ void entra(void){ int r=0; char*v[2]={0,"camera_teste.dll"}; HMODULE h; int i,fi
     /* SHEVA: camera do lado esquerdo vai mais pro centro; na mira nao mexe */
     { double c0,l; sheva=1; roda(n*2); c0=vis();
       #define LADO(b) ((F(cam,b+8)-F(cam,0x238))*sin(vis())-(F(cam,b)-F(cam,0x230))*cos(vis()))
-      l=LADO(0x30); ok(l<-12&&l>-21,"SHEVA fora do lugar (cm)",l); ok(fabs(wr(vis()-c0))<0.01,"SHEVA mudou o angulo",vis()-c0);
+      l=LADO(0x30); ok(l<-1&&l>-8,"SHEVA fora do lugar (cm)",l); ok(fabs(wr(vis()-c0))<0.01,"SHEVA mudou o angulo",vis()-c0);
       TK[VK_RBUTTON]=1;roda(n*2);l=LADO(0x30);ok(l<-28,"SHEVA mexeu na mira",l);TK[VK_RBUTTON]=0;sheva=0;roda(n*2); l=LADO(0x30); ok(l>40,"CHRIS saiu do lugar",l); }
     /* CONTROLE XBOX */
     { double c0,b0,e0,m,q,p0; int z,t0=0; TK[VK_F9]=1;Sleep(60);TK[VK_F9]=0;Sleep(40); /* modo RE4 */

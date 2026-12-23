@@ -157,7 +157,7 @@ static volatile float px_pend = 0.0f, py_pend = 0.0f;   /* giro pedido no analog
 static volatile float ry_env = 0.0f;       /* analogico vertical que o jogo recebeu */
 static float sinal_v = 1.0f, soma_v = 0.0f;/* -1 = "inverter vertical" ligado no jogo (aprendido) */
 static volatile float sens_pad = 1.0f;     /* sensibilidade no controle */
-static volatile float centro_quer = 0.55f; /* camera do lado esquerdo (Sheva): quanto puxa pro centro */
+static volatile float centro_quer = 0.90f; /* camera do lado esquerdo (Sheva): quanto puxa pro centro */
 static float centro = 0.0f;
 #define PAD_GIRO 2.7f                      /* rad/s com o analogico no fim */
 #define PAD_SOBE 1.7f
@@ -693,7 +693,7 @@ static void ajustes(int gravar)
         mira_vel   = (float)pega_ini("sensibilidade_mira", 80, 20, 200) / 100.0f;
         fov_quer   = (float)pega_ini("campo_de_visao_extra", 5, 0, 30);
         sens_pad   = (float)pega_ini("sensibilidade_controle", 100, 20, 400) / 100.0f;
-        centro_quer = (float)pega_ini("centralizar_sheva", 55, 0, 100) / 100.0f;
+        centro_quer = (float)pega_ini("centralizar_sheva", 90, 0, 100) / 100.0f;
         segue      = pega_ini("modo_re4", 1, 0, 1);
     }
     poe_ini("distancia_cm", arred(extra_quer));
