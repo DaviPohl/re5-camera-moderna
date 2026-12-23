@@ -203,7 +203,7 @@ static float yaw_corpo = 0.0f;             /* pra onde o corpo tem que ir */
 static volatile float my_pend = 0.0f;
 static float incl = 0.0f, incl_ant = 0.0f; /* a minha / a do jogo no quadro anterior */
 static volatile float erro_v = 0.0f;       /* minha - do jogo */
-static float ganho_v = 0.00032f;           /* ritmo vertical DO JOGO, rad por ponto: medido (sinal = inverter Y) */
+static float ganho_v = 0.00032f;           /* ritmo vertical DO JOGO, rad por ponto (sempre positivo) */
 static volatile float env_v = 0.0f;        /* mouse vertical que o jogo recebeu */
 static int   amostras_v = 0, jv_n = 0;
 static float jv_mouse = 0.0f, jv_abs = 0.0f, jv_incl = 0.0f, sobra_v = 0.0f;
@@ -218,6 +218,7 @@ static int   pronto = 0;                    /* personagem com a arma levantada *
 static float mira_p = 0.0f, mira_meu = 0.0f;  /* altura da mira na escala do jogo */
 static int   mira_n = 0;
 static float incl_mira = 0.0f;
+static DWORD t_livre = 0;                  /* ultima vez que estava mirando */
 static float corpo_meu = 0.0f, corpo_pre = 0.0f, desvio = 0.0f;
 static int   giro_ok = 0, giro_voto = 0, giro_fora = 0, giro_escrevi = 0;
 static BYTE *giro_de = 0;
@@ -319,27 +320,41 @@ static void inclina(float *v, const float *c, float fx, float fz, float s, float
     v[0] += (n - a) * fx;
     v[2] += (n - a) * fz;
 }
+/* opcao "inverter vertical" do mouse, lida da configuracao do jogo. o sentido NUNCA
+   e' aprendido: uma vez as trocas de mira ensinaram errado e o mouse inverteu */
+#define G_CONFIG 0x011b2158u
+static float sentido(void)
+{
+    BYTE *c = *(BYTE **)G_CONFIG; DWORD v, perfil;
+    if (!c) return 1.0f;
+    perfil = *(DWORD *)(c + 0x20);
+    if (perfil > 8) return 1.0f;
+    v = *(DWORD *)(c + perfil * 0x8c74 + 0x9c);
+    return v == 1 || v == 3 ? -1.0f : 1.0f;
+}
 /* sobe/desce: direto do mouse, sem passar pelo jogo */
 static void vertical(float doj, float my, float py, int correndo)
 {
     float passo = doj - incl_ant, foi = env_v;
     incl_ant = doj; env_v = 0.0f;
     /* o jogo sobe ou desce quando o analogico vai pra cima? (opcao de inverter) */
-    if (modo_pad && !correndo && abs_f(ry_env) > 0.4f && abs_f(passo) < 0.2f) {
+    if (pronto || estado == ALINHA || estado == MIRA) t_livre = GetTickCount();
+    if (modo_pad && estado == MIRA && GetTickCount() - t_estado > 200 && abs_f(ry_env) > 0.4f && abs_f(passo) < 0.2f) {
         soma_v = prende(soma_v + (ry_env > 0.0f ? passo : -passo), 0.30f);
         if (soma_v > 0.12f) sinal_v = 1.0f; else if (soma_v < -0.12f) sinal_v = -1.0f;
     }
     if (estado == MIRA) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
-    incl -= my * SENS_V * ajuste * (ganho_v < 0.0f ? -1.0f : 1.0f);
+    incl -= my * SENS_V * ajuste * sentido();
     incl += py;
     incl = incl > INCL_CIMA ? INCL_CIMA : incl < INCL_BAIXO ? INCL_BAIXO : incl;
     /* aprende o ritmo do jogo com o que EU mando pra ele (serve pra levar a mira) */
-    if (correndo) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
+    /* perto de uma mira a camera do jogo pula sozinha: nao serve de aula */
+    if (correndo || pronto || estado == ALINHA || GetTickCount() - t_livre < 800) { jv_n = 0; jv_mouse = jv_abs = jv_incl = 0.0f; return; }
     jv_mouse += foi; jv_abs += abs_f(foi); jv_incl += passo;
     if (++jv_n < 12) return;
     if (jv_abs > 40.0f && abs_f(jv_mouse) > 0.85f * jv_abs) {
-        float k = -jv_incl / jv_mouse;
-        if (abs_f(k) > 0.0002f && abs_f(k) < 0.0080f) {
+        float k = -jv_incl / jv_mouse * sentido();
+        if (k > 0.0001f && k < 0.0020f) {
             ganho_v += (k - ganho_v) * (amostras_v < 5 ? 0.5f : 0.1f);
             amostras_v++;
         }
@@ -555,6 +570,11 @@ static void camera(BYTE *o)
         gira(meio, pe, s, k);
         s = seno(dv); k = cosseno(dv);
         inclina(v, meio, fx, fz, s, k); inclina(v + 6, meio, fx, fz, s, k); inclina(v + 3, zero, fx, fz, s, k); }
+    /* inclinar mexe um pouco no rumo (o olhar e' torto por causa do ombro): crava de volta */
+    if (estado != MIRA) {
+        float r = embrulha(yaw - rumo(v, v + 6));
+        if (abs_f(r) > 0.0005f && abs_f(r) < 0.8f) { s = seno(r); k = cosseno(r); gira(v, pe, s, k); gira(v + 3, zero, s, k); gira(v + 6, pe, s, k); }
+    }
     {   float x = v[6] - v[0], y = v[7] - v[1], z = v[8] - v[2], n = raiz(x * x + y * y + z * z);
         if (n > 1.0f) { n = extra / n; v[0] -= x * n; v[1] -= y * n; v[2] -= z * n; } }
     {   /* camera do lado ESQUERDO (a Sheva): ela ficava jogada na direita da tela.
@@ -609,7 +629,7 @@ static void __thiscall mouse_hook(void *self)
             float q = incl - erro_v, e = 0.0f;       /* = o olhar do jogo */
             q = estado != ALINHA && abs_f(q) > 0.07f ? -q : 0.0f;
             if (modo_pad) q = 0.0f;              /* quem guia o jogo e' o analogico virtual */
-            if (q != 0.0f) e = prende(-q * 0.35f / ganho_v, 40.0f) + sobra_v;
+            if (q != 0.0f) e = prende(-q * 0.35f / ganho_v, 40.0f) * sentido() + sobra_v;
             *(int *)(m + M_DY) = (int)e; sobra_v = e - (float)(int)e;
             env_v += (float)(int)e;
         }
