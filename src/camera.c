@@ -67,14 +67,13 @@ int _fltused = 0x9875;
 #define U_POS        0x30
 #define U_QUAT       0x40
 /* mirando: o jogo APAGA o C_JOGADOR e a altura passa a vir do personagem, nao da
-   camera: U_MIRA_V de -1 (baixo) a 1 (cima). ela nasce zerada a cada mirada */
+   camera: U_MIRA_V de -1 (CIMA) a 1 (BAIXO), medido no jogo. ela nasce zerada a cada mirada */
 #define CAM_ATUAL    (-0x380 + 0x1b0)     /* qual camera o controlador esta' usando */
 #define CAM_QFPS     (0xe00 - 0x380)
 #define Q_MIRANDO    0x1b1
 #define U_MIRA_V     0x290c               /* soma do mouse */
 #define U_MIRA_V2    0x2908               /* o que a camera le' */
 #define U_MIRA_PAD   0x2dc8               /* o mesmo, no controle */
-#define U_MIRA_H     0x2a24               /* rumo da mira (rad, igual ao do corpo) */
 /* sKeyboard: mapa de bits por tecla (VK). agora, apertou, mudou, repetiu */
 #define VT_TECLADO   0x010b8cf8u
 #define TECLADO_UPD  0x00665030u
@@ -186,7 +185,7 @@ static int   firme = 0;                    /* quadros seguidos alinhado */
 static float yaw = 0.0f, resto = 0.0f, resto_v = 0.0f, peso = 0.0f;
 
 /* radianos de corpo por ponto de mouse: APRENDIDO jogando. [0] andando, [1] mirando */
-static float ganho[3] = { 0.0040f, 0.0040f, 0.0022f };   /* andando, mirando, correndo */
+static float ganho[3] = { 0.0018f, 0.0015f, 0.0020f };   /* andando, mirando, correndo */
 static volatile LONG qual_g = 0;
 #define SENS   0.0008f                     /* camera: rad por ponto do mouse */
 #define SENS_V 0.0007f                     /* sobe/desce: quase igual a horizontal */
@@ -368,11 +367,12 @@ static int mirando_agora(BYTE *o)
     return *(BYTE **)(o + CAM_ATUAL) == o + CAM_QFPS && o[CAM_QFPS + Q_MIRANDO] == 1;
 }
 /* angulo do olhar -> escala da mira. saiu dos quadros-chave de mira do jogo
-   (cima +48, meio -6, baixo -49 graus); o que faltar a realimentacao corrige */
+   (cima +48, meio -6, baixo -49 graus); o que faltar a realimentacao corrige.
+   negativo = pra cima: com 0.98 o jogo foi a -48 graus */
 static float altura_mira(float a)
 {
     float k = cosseno(a), v = (300.0f * seno(a) / (k > 0.2f ? k : 0.2f) + 30.0f);
-    return prende(v > 0.0f ? v / 360.0f : v / 315.0f, 0.97f);
+    return -prende(v > 0.0f ? v / 360.0f : v / 315.0f, 0.97f);
 }
 static void mira_altura(BYTE *o, float el_a, float my, DWORD agora)
 {
@@ -386,7 +386,7 @@ static void mira_altura(BYTE *o, float el_a, float my, DWORD agora)
         else {
             mira_p += altura_mira(incl) - altura_mira(incl_mira);        /* o dono mexeu o mouse */
             /* so' corrige quando o que eu escrevi ficou (enquanto a arma sobe o jogo zera) */
-            if (abs_f(cur - mira_meu) < 0.10f && mira_n > 2) mira_p += prende((incl - el_a) * 0.25f, 0.05f);
+            if (abs_f(cur - mira_meu) < 0.10f && mira_n > 2) mira_p += prende((altura_mira(incl) - altura_mira(el_a)) * 0.25f, 0.05f);
         }
         mira_p = prende(mira_p, 0.98f); mira_n++; incl_mira = incl;
     } else if (estado == MIRA && agora - t_mira < 1500 && abs_f(cur - mira_meu) > 0.12f && abs_f(my) < 20.0f)
@@ -406,7 +406,10 @@ static void gira_corpo(BYTE *o, const float *pe, float vis_a)
         abs_f(q[1] * q[1] + q[3] * q[3] - 1.0f) > 0.01f || abs_f(*(float *)(u + U_POS) - pe[0]) > 150.0f ||
         abs_f(*(float *)(u + U_POS + 8) - pe[2]) > 150.0f) { giro_de = 0; giro_ok = 0; giro_escrevi = 0; return; }
     a = embrulha(2.0f * atan2_f(q[1], q[3]));
-    if (giro_de != u) { giro_de = u; corpo_meu = corpo_pre = a; desvio = embrulha(vis_a - a); giro_ok = 0; giro_escrevi = 0; }
+    if (pronto || giro_de != u) {      /* mirando quem gira e' o mouse: o corpo vai junto, sem limite */
+        giro_de = u; corpo_meu = corpo_pre = a; desvio = embrulha(vis_a - a); giro_ok = 0; giro_escrevi = 0;
+        if (pronto) return;
+    }
     dele = embrulha(a - corpo_meu);
     if (giro_escrevi) {     /* o que eu escrevi ficou? se o jogo desfaz, desisto de vez */
         giro_voto += abs_f(dele) <= abs_f(embrulha(a - corpo_pre)) ? 1 : -2;
@@ -418,13 +421,9 @@ static void gira_corpo(BYTE *o, const float *pe, float vis_a)
     falta = embrulha(yaw_corpo - desvio - a);
     if (abs_f(dele) > 0.004f && dele * falta > 0.0f) giro_ok = 4; else if (giro_ok > 0) giro_ok--;
     corpo_meu = corpo_pre = a;
-    if (!virando || estado == MIRA || estado == PARADO || (!giro_ok && !pronto) || abs_f(falta) < 0.03f || dt <= 0.0f) return;
+    if (!virando || estado == MIRA || estado == PARADO || !giro_ok || abs_f(falta) < 0.03f || dt <= 0.0f) return;
     passo = falta * prende(dt * GIRO_K, 0.5f);
     passo = prende(passo, GIRO_MAX * dt);
-    if (pronto) {
-        float *h = (float *)(u + U_MIRA_H);
-        if (sadio(*h, 10.0f) && abs_f(embrulha(*h - a)) < 1.3f) *h = embrulha(*h + passo);
-    }
     a = embrulha(a + passo); corpo_meu = a; giro_escrevi = abs_f(passo) > 0.01f;
     { float m = q[3] * cosseno(a * 0.5f) + q[1] * seno(a * 0.5f) < 0.0f ? -1.0f : 1.0f;
       q[1] = m * seno(a * 0.5f); q[3] = m * cosseno(a * 0.5f); }
@@ -615,10 +614,11 @@ static void __thiscall mouse_hook(void *self)
             env_v += (float)(int)e;
         }
         if (estado != MIRA) {
+            float env_cru = env;
             env = 0.0f;
             if (virando && !modo_pad) {
                 float k = ganho[qual_g];
-                env = prende(-erro * (estado == ALINHA ? 0.25f : 0.16f) / k, 0.30f / k) + sobra;
+                env = prende(-erro * (estado == ALINHA ? 0.25f : 0.16f) / k + (estado == ALINHA ? env_cru * SENS * ajuste / k : 0.0f), 0.30f / k) + sobra;
                 cru = (int)env; sobra = env - (float)cru; env = (float)cru;
             }
             *(int *)(m + M_DX) = (int)env;
