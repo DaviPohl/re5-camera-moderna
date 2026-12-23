@@ -22,7 +22,8 @@ WINEDLLOVERRIDES="dinput8=n,b" %command%
 - O analógico direito gira a câmera. Ao mirar, ele volta a ser o do jogo.
 - Nas opções do jogo, use um tipo de controle em que o **analógico direito vira o personagem**. Nos tipos em que quem vira é o esquerdo, a câmera funciona, mas o corpo não acompanha.
 - "Inverter vertical" das opções do jogo é respeitado, depois da primeira vez que você mirar mexendo para cima e para baixo.
-- **Ainda não foi testado com um controle de verdade**, só simulado.
+- **Correr:** um toque no botão de correr já prende a corrida; ela para quando você solta o analógico, mira ou toca de novo. Segurar o botão também funciona, como no jogo original.
+- O personagem anda e corre para onde o analógico esquerdo aponta, em relação à câmera.
 
 ## Teclas
 
@@ -44,6 +45,7 @@ Os ajustes ficam salvos no `camera-moderna.ini`, criado na pasta do jogo. Dá pa
 | `sensibilidade_controle` | 100 | velocidade da câmera no analógico, em % |
 | `centralizar_sheva` | 90 | quanto puxa a Sheva para o centro da tela, em % (0 = original) |
 | `centralizar_sheva_mira` | 60 | o mesmo, mirando |
+| `correr_com_um_toque` | 1 | controle: 1 = um toque mantém a corrida, 0 = só segurando |
 | `modo_re4` | 1 | 1 = corpo acompanha a câmera, 0 = câmera livre |
 
 ## Opcional: tirar a janela preta
@@ -60,7 +62,7 @@ Apague `dinput8.dll` e `camera-moderna.ini` da pasta do jogo.
 - Feito para a versão atual da Steam. Em outra versão do jogo, o mod não acha o que procura e não faz nada.
 - **Testado só no Linux, com Proton.** No Windows ainda não foi testado.
 - No teclado, o mod espera andar no WASD e correr no Shift.
-- W+A e W+D correm na diagonal de verdade (o personagem vira 45° em vez de andar de lado). No controle isso ainda é o do jogo.
+- W+A e W+D correm na diagonal de verdade (o personagem vira 45° em vez de andar de lado).
 - Se você já usa outro mod com `dinput8.dll`, os dois não funcionam juntos.
 - O antivírus pode reclamar, porque o mod altera o jogo na memória. O código está todo aqui.
 - Encostado numa parede, girando a câmera, às vezes dá para ver através dela.
